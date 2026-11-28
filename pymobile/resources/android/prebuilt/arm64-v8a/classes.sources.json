@@ -1,6 +1,6 @@
 {
   "build_tools": "35.0.0",
-  "dex_sha256": "7f678decf593b85c200bd01fa2358f26efddd0167a6d94bfc08481aa7f536507",
+  "dex_sha256": "1b923b391db9bbcd8f7fa233091f5676900ef4f126b6e553f205d659e608b0a3",
   "min_sdk": 24,
   "schema": 1,
   "sources": {
@@ -8,10 +8,11 @@
     "CustomWidgetRegistry.java": "27f6ab93a47a4a77f60796f4431ee83e7c100592acd24e59fa8908121b1342d0",
     "DeviceServices.java": "bd280a27a76fdeb2ac9b0353555ca7a70fc683e13005fce5bb160d60574318de",
     "FlowViews.java": "de78e1da96789dc9efdbe041f0def53a68a9888aca6ea28f69b7e75817b38096",
-    "MainActivity.java": "0cdbf4739d3e30ad4ff841ecbde7253ec9a844a895e888a0a57d53c3dd1bc4d7",
+    "MainActivity.java": "fd67f35a981c76bf72f46b90a89153c1d1fe5c4dea088c2336a77a00b290ff6b",
     "MediaServices.java": "ebb36a33d41c525792c97f4b76dc614bc755b609eb649e4b2cbcdf326c7c856f",
-    "Native.java": "b96f16da6bb875e4b29d16619df2a8e8dd200471d42359c0c60deb92c6ab0f52",
+    "Native.java": "853da92163fb85af1d644a998beba8239729fdf74e612ca84bea3303133f8cfd",
     "PythonRuntime.java": "392b14a057275b448b34a1ac64fc6dc019f6a9fc421b5ed2d852ac3f6ae3794d",
+    "ServiceRpc.java": "1d011faeeab7f54daeac75cc87a65acca66259367e1387037e953f481a600d0a",
     "SignaturePadRenderer.java": "8e0cf8cdedef7d187eacd610555358b60631c014c8e600369016deff98acc95f",
     "ViewBuilder.java": "47556e6184b5b20dfe8adf695b947422da85c1294760f17cd6849f48bd1b889d",
     "ViewContainers.java": "f8a696ae92b59852e50b9f6426ba4eb795b49a103a66daa63e8388f1b827d9bf",
@@ -21,7 +22,7 @@
     "ViewLists.java": "35cbe5a1e08ab61ae615035ec7703f61074f35e5603ef5fc01418b7ab4e696c8",
     "ViewOverlays.java": "9784c8ee364b90d7784c276b2f2c9994852ff1996c1a60b5969bd469e20305cd",
     "ViewStyles.java": "b9eea8fdf199dd93a170387868b99efcd081ecf3fc6b7b17bd1be308c7fa7bbf",
-    "ViewUpdates.java": "2b4b2fd54d791ecb9be4b0bdd1f45ddfa056bedf11862ec7047579461fa81f9e",
+    "ViewUpdates.java": "bc0c86386473e3c0cf4f70a144e127f2f72f8970eb3a6c94afad73df673378d6",
     "WidgetRenderer.java": "2dc2d7bdaa7980fa5497bb223926a6b6add8329e0096f974488ad7f5f0e9f2b7"
   }
 }

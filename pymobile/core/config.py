@@ -212,6 +212,20 @@ class ProjectConfig:
     asset_suffixes: list[str] = field(default_factory=list)
     #: Pure-Python PyPI distributions bundled into the APK (including transitive dependencies).
     dependencies: list[str] = field(default_factory=list)
+    #: Android binary/native wheels (.whl paths or specs: numpy, Pillow, cryptography, orjson).
+    wheels: list[str] = field(default_factory=list)
+    #: Native Android plugin dirs or .aar archives providing Java/native code and manifest entries.
+    native_plugins: list[str] = field(default_factory=list)
+    #: Deep link URL schemes or prefixes (for example "myapp" or "https://example.com").
+    deep_link_schemes: list[str] = field(default_factory=list)
+    #: Optional Sentry DSN for automatic crash and ANR telemetry.
+    sentry_dsn: str | None = None
+    #: Experimental iOS bundle identifier; defaults to package when omitted.
+    ios_bundle_id: str | None = None
+    #: Minimum iOS deployment target for the experimental iOS backend.
+    ios_min_version: str = "16.0"
+    #: Apple Developer Team ID for experimental iOS Xcode project signing.
+    ios_team_id: str = ""
     #: Replace :data:`DEFAULT_EXCLUDE` instead of adding to it. Only for
     #: projects that know exactly what they are doing — most users want the
     #: defaults (``build/**``, ``.git/**``, tests …) kept.
@@ -253,7 +267,15 @@ class ProjectConfig:
                     setattr(self, bool_field, False)
                 # leave other strings for the type gate in validate()
         # Normalise list fields defensively: a bare string is one entry, not characters.
-        for list_field in ("permissions", "abis", "asset_suffixes", "dependencies"):
+        for list_field in (
+            "permissions",
+            "abis",
+            "asset_suffixes",
+            "dependencies",
+            "wheels",
+            "native_plugins",
+            "deep_link_schemes",
+        ):
             value = getattr(self, list_field)
             if value is None:
                 setattr(self, list_field, [])
@@ -289,13 +311,16 @@ class ProjectConfig:
         for int_field in ("version_code", "min_sdk", "target_sdk"):
             self._check_type(int_field, getattr(self, int_field), int)
 
-        for str_or_none in ("icon",):
+        for str_or_none in ("icon", "sentry_dsn", "ios_bundle_id"):
             value = getattr(self, str_or_none)
             if value is not None and not isinstance(value, str):
                 raise ConfigError(
                     f"`{str_or_none}` must be a string path (or null), got {type(value).__name__}",
                     hint=f'Write e.g. `{str_or_none} = "assets/icon.png"`.',
                 )
+
+        self._check_type("ios_min_version", self.ios_min_version, str)
+        self._check_type("ios_team_id", self.ios_team_id, str)
 
         for str_field in ("source_dir", "output_dir"):
             value = getattr(self, str_field)
@@ -323,7 +348,16 @@ class ProjectConfig:
                     f"silently enable the flag.",
                 )
 
-        for list_field in ("permissions", "exclude", "abis", "asset_suffixes", "dependencies"):
+        for list_field in (
+            "permissions",
+            "exclude",
+            "abis",
+            "asset_suffixes",
+            "dependencies",
+            "wheels",
+            "native_plugins",
+            "deep_link_schemes",
+        ):
             value = getattr(self, list_field)
             if isinstance(value, str):
                 raise ConfigError(
@@ -356,6 +390,20 @@ class ProjectConfig:
                 raise ConfigError(
                     f"Unsupported dependency {requirement!r}",
                     hint="Use PyPI names and version constraints, not pip options, URLs or paths.",
+                )
+
+        for wheel in self.wheels:
+            if not wheel.strip() or wheel.startswith("-") or "\n" in wheel or "\r" in wheel:
+                raise ConfigError(
+                    f"Unsupported wheel entry {wheel!r}",
+                    hint="Use a package requirement or a .whl file path.",
+                )
+
+        for plugin in self.native_plugins:
+            if not plugin.strip() or plugin.startswith("-") or "\n" in plugin or "\r" in plugin:
+                raise ConfigError(
+                    f"Unsupported native_plugins entry {plugin!r}",
+                    hint="Use a relative path to a native plugin directory or .aar archive.",
                 )
 
         # ---- value checks -------------------------------------------------

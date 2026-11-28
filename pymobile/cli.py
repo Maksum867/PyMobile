@@ -658,6 +658,7 @@ def cmd_install(args: argparse.Namespace) -> int:
 def cmd_deps_check(args: argparse.Namespace) -> int:
     """Check downloadability of pure-Python wheels without installing them."""
     from .compiler.dependency_checks import check_dependencies
+    from .compiler.package_registry import lookup_package
 
     config = _load(args)
     if not config.dependencies:
@@ -665,10 +666,14 @@ def cmd_deps_check(args: argparse.Namespace) -> int:
         return 0
     checks = check_dependencies(config.dependencies)
     for result in checks:
+        reg_entry = lookup_package(result.requirement)
+        reg_note = (
+            f" [registry: {reg_entry.status}, {reg_entry.kind}]" if reg_entry is not None else ""
+        )
         if result.compatible:
-            _out.ok(f"{result.requirement}: {result.detail}")
+            _out.ok(f"{result.requirement}: {result.detail}{reg_note}")
         else:
-            _out.error(f"{result.requirement}: {result.detail}")
+            _out.error(f"{result.requirement}: {result.detail}{reg_note}")
     if any(not result.compatible for result in checks):
         _out.hint(
             "Use a pinned pure-Python package with a py3-none-any wheel; "
@@ -775,6 +780,10 @@ def build_parser() -> argparse.ArgumentParser:
     and tests may replace commands without changing parser implementation.
     """
     from .cli_parser import build_parser as make_parser
+    from .cli_plugins import cmd_plugin_add, cmd_plugin_check, cmd_plugin_list
+    from .cli_preview import cmd_hot_reload, cmd_inspect
+    from .cli_registry import cmd_registry_check, cmd_registry_list, cmd_registry_smoke
+    from .cli_wheels import cmd_wheels_add, cmd_wheels_check, cmd_wheels_list, cmd_wheels_remove
 
     return make_parser(
         {
@@ -783,11 +792,23 @@ def build_parser() -> argparse.ArgumentParser:
             "clean": cmd_clean,
             "dev": cmd_dev,
             "doctor": cmd_doctor,
+            "hot_reload": cmd_hot_reload,
+            "inspect": cmd_inspect,
+            "registry_list": cmd_registry_list,
+            "registry_check": cmd_registry_check,
+            "registry_smoke": cmd_registry_smoke,
             "schema": cmd_schema,
             "completion": cmd_completion,
             "_complete": cmd_complete,
             "check": cmd_check,
             "deps_check": cmd_deps_check,
+            "wheels_add": cmd_wheels_add,
+            "wheels_list": cmd_wheels_list,
+            "wheels_check": cmd_wheels_check,
+            "wheels_remove": cmd_wheels_remove,
+            "plugin_add": cmd_plugin_add,
+            "plugin_list": cmd_plugin_list,
+            "plugin_check": cmd_plugin_check,
             "logs": cmd_logs,
             "size": cmd_size,
             "emulator": cmd_emulator,

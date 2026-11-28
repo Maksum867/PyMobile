@@ -7,10 +7,14 @@ for us and the result is guaranteed to be well-formed XML.
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from typing import TYPE_CHECKING
 from xml.dom import minidom
 
 from ..core.api.permissions import normalize
 from ..core.config import ProjectConfig
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .native_plugins import PluginManifestAdditions
 
 __all__ = ["build_manifest", "ManifestBuilder"]
 
@@ -34,6 +38,8 @@ class ManifestBuilder:
         activity: str = "org.kivy.android.PythonActivity",
         app_name: str | None = None,
         debuggable: bool = False,
+        plugin_manifest: PluginManifestAdditions | None = None,
+        enable_fcm: bool = False,
     ):
         self.config = config
         self.activity = activity
@@ -42,10 +48,26 @@ class ManifestBuilder:
         #: debuggable APK lets any holder of the (public, well-known) debug
         #: certificate attach a debugger and run ``adb shell`` as the app.
         self.debuggable = debuggable
+        self.plugin_manifest = plugin_manifest
+        self.enable_fcm = enable_fcm
 
     def _attr(self, element: ET.Element, name: str, value: str) -> None:
         """Set an ``android:`` namespaced attribute."""
         element.set(f"{{{ANDROID_NS}}}{name}", value)
+
+    def _clone_namespaced(self, element: ET.Element) -> ET.Element:
+        """Clone an XML element ensuring ``android:`` attributes use the XML namespace."""
+        clone = ET.Element(element.tag, {})
+        for key, value in element.attrib.items():
+            if key.startswith("android:"):
+                clone.set(f"{{{ANDROID_NS}}}{key[len('android:') :]}", value)
+            else:
+                clone.set(key, value)
+        clone.text = element.text
+        clone.tail = element.tail
+        for child in element:
+            clone.append(self._clone_namespaced(child))
+        return clone
 
     def build_tree(self) -> ET.Element:
         """Construct the manifest element tree."""
@@ -62,9 +84,30 @@ class ManifestBuilder:
         self._attr(uses_sdk, "minSdkVersion", str(config.effective_min_sdk))
         self._attr(uses_sdk, "targetSdkVersion", str(config.target_sdk))
 
-        for permission in sorted({normalize(p) for p in config.permissions}):
+        merged_permissions = {normalize(p) for p in config.permissions}
+        if self.plugin_manifest is not None:
+            merged_permissions.update(normalize(p) for p in self.plugin_manifest.permissions)
+        for permission in sorted(merged_permissions):
             node = ET.SubElement(manifest, "uses-permission")
             self._attr(node, "name", permission)
+
+        # Optional hardware features declared by plugins or camera permission.
+        declared_features: list[tuple[str, str]] = []
+        if self.plugin_manifest is not None:
+            for feat in self.plugin_manifest.features:
+                declared_features.append((feat["name"], feat.get("required", "true")))
+        if "android.permission.CAMERA" in merged_permissions and not any(
+            name == "android.hardware.camera" for name, _ in declared_features
+        ):
+            declared_features.append(("android.hardware.camera", "false"))
+        for feat_name, required in declared_features:
+            feat_node = ET.SubElement(manifest, "uses-feature")
+            self._attr(feat_node, "name", feat_name)
+            self._attr(feat_node, "required", required)
+
+        if self.plugin_manifest is not None:
+            for query_node in self.plugin_manifest.queries:
+                manifest.append(self._clone_namespaced(query_node))
 
         application = ET.SubElement(manifest, "application")
         self._attr(application, "label", self.app_name)
@@ -124,7 +167,68 @@ class ManifestBuilder:
         category = ET.SubElement(intent_filter, "category")
         self._attr(category, "name", "android.intent.category.LAUNCHER")
 
+        for raw_scheme in getattr(config, "deep_link_schemes", ()):
+            entry = str(raw_scheme).strip()
+            if not entry:
+                continue
+            dl_filter = ET.SubElement(activity, "intent-filter")
+            if entry.startswith(("http://", "https://")):
+                self._attr(dl_filter, "autoVerify", "true")
+                scheme, rest = entry.split("://", 1)
+                host = rest.split("/", 1)[0]
+                path_prefix = "/" + rest.split("/", 1)[1] if "/" in rest else ""
+            else:
+                scheme = entry.rstrip(":/")
+                host = ""
+                path_prefix = ""
+            dl_action = ET.SubElement(dl_filter, "action")
+            self._attr(dl_action, "name", "android.intent.action.VIEW")
+            dl_default = ET.SubElement(dl_filter, "category")
+            self._attr(dl_default, "name", "android.intent.category.DEFAULT")
+            dl_browsable = ET.SubElement(dl_filter, "category")
+            self._attr(dl_browsable, "name", "android.intent.category.BROWSABLE")
+            dl_data = ET.SubElement(dl_filter, "data")
+            self._attr(dl_data, "scheme", scheme)
+            if host:
+                self._attr(dl_data, "host", host)
+            if path_prefix:
+                self._attr(dl_data, "pathPrefix", path_prefix)
+
+        # Built-in ForegroundService declaration when foreground service permissions are present.
+        fg_types = self._foreground_service_types(merged_permissions)
+        if fg_types or "android.permission.FOREGROUND_SERVICE" in merged_permissions:
+            fg_service = ET.SubElement(application, "service")
+            self._attr(fg_service, "name", "org.pymobile.app.services.PyMobileForegroundService")
+            self._attr(fg_service, "exported", "false")
+            if fg_types:
+                self._attr(fg_service, "foregroundServiceType", "|".join(fg_types))
+
+        # Built-in FCM messaging service when google-services.json exists or enable_fcm=True.
+        if self.enable_fcm or (config.root / "google-services.json").is_file():
+            fcm_service = ET.SubElement(application, "service")
+            self._attr(fcm_service, "name", "org.pymobile.app.services.PyMobileMessagingService")
+            self._attr(fcm_service, "exported", "false")
+            fcm_filter = ET.SubElement(fcm_service, "intent-filter")
+            fcm_action = ET.SubElement(fcm_filter, "action")
+            self._attr(fcm_action, "name", "com.google.firebase.MESSAGING_EVENT")
+
+        if self.plugin_manifest is not None:
+            for element in self.plugin_manifest.application_elements:
+                application.append(self._clone_namespaced(element))
+
         return manifest
+
+    @staticmethod
+    def _foreground_service_types(permissions: set[str]) -> list[str]:
+        mapping = {
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC": "dataSync",
+            "android.permission.FOREGROUND_SERVICE_LOCATION": "location",
+            "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK": "mediaPlayback",
+            "android.permission.FOREGROUND_SERVICE_CAMERA": "camera",
+            "android.permission.FOREGROUND_SERVICE_MICROPHONE": "microphone",
+            "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE": "connectedDevice",
+        }
+        return [value for perm, value in sorted(mapping.items()) if perm in permissions]
 
     def to_xml(self, *, pretty: bool = True) -> str:
         """Render the manifest as an XML document."""
@@ -180,6 +284,8 @@ def build_manifest(
     activity: str = "org.kivy.android.PythonActivity",
     app_name: str | None = None,
     debuggable: bool = False,
+    plugin_manifest: PluginManifestAdditions | None = None,
+    enable_fcm: bool = False,
 ) -> str:
     """Convenience wrapper around :class:`ManifestBuilder`.
 
@@ -187,5 +293,10 @@ def build_manifest(
     ``debuggable`` adds ``android:debuggable="true"`` for a ``--debug`` build.
     """
     return ManifestBuilder(
-        config, activity=activity, app_name=app_name, debuggable=debuggable
+        config,
+        activity=activity,
+        app_name=app_name,
+        debuggable=debuggable,
+        plugin_manifest=plugin_manifest,
+        enable_fcm=enable_fcm,
     ).to_xml(pretty=pretty)

@@ -22,8 +22,23 @@ from typing import Any, overload
 from ..errors import PyMobileError
 from ..log import configure, get_logger
 from .api.audio import AudioPlayer, AudioRecorder
+from .api.biometrics import Biometrics
+from .api.ble import BleManager
+from .api.calendar import CalendarService
+from .api.camera import Camera
+from .api.connectivity import Connectivity
+from .api.contacts import Contacts
+from .api.deep_links import DeepLinks
+from .api.device_info import DeviceInfo
+from .api.foreground_service import ForegroundService
+from .api.iap import InAppPurchases
+from .api.location import LocationService
+from .api.maps import Maps
+from .api.nfc import NfcManager
 from .api.notifications import Notifications
 from .api.permissions import Permission, PermissionManager
+from .api.push import PushNotifications
+from .api.sensors import Sensors
 from .api.share import Share
 from .api.storage import Storage, default_storage_path
 from .api.vibration import Vibration
@@ -36,6 +51,7 @@ from .net.http import HttpClient
 from .platform import current_platform
 from .plugins import plugins as _plugin_registry
 from .scheduler import Scheduler, TimerHandle
+from .telemetry import AnrReport, AnrWatchdog, CrashReporter, TransportFn
 from .ui.registry import unknown_types
 from .ui.screen import Navigator, Screen, ScreenT
 from .ui.snackbar import DEFAULT_ACTION_DURATION, DEFAULT_DURATION, SNACKBAR_ID, Snackbar
@@ -378,6 +394,21 @@ class App:
         self.social = Share(self.bridge)
         self.vibration = Vibration(self.bridge)
         self.permissions = PermissionManager(self.bridge)
+        self.push_notifications = PushNotifications(self.bridge)
+        self.camera = Camera(self.bridge)
+        self.location = LocationService(self.bridge)
+        self.biometrics = Biometrics(self.bridge)
+        self.foreground_service = ForegroundService(self.bridge)
+        self.ble = BleManager(self.bridge)
+        self.nfc = NfcManager(self.bridge)
+        self.maps = Maps(self.bridge)
+        self.iap = InAppPurchases(self.bridge)
+        self.deep_links = DeepLinks(self.bridge)
+        self.contacts = Contacts(self.bridge)
+        self.sensors = Sensors(self.bridge)
+        self.connectivity = Connectivity(self.bridge)
+        self.device_info = DeviceInfo(self.bridge)
+        self.calendar = CalendarService(self.bridge)
         self.http = HttpClient(base_url=base_url, deliver=self._deliver)
         # A script/test that builds its own App(...) without
         # ``storage_path`` must not clobber the real app's data on disk.
@@ -386,11 +417,20 @@ class App:
         # emit a one-time warning so the developer knows where the data went.
         if storage_path is None:
             storage_path = _sandboxed_storage_for_tests(self.package)
-        self.storage = (
+        self.storage: Storage = (
             Storage(storage_path)
             if storage_path is not None
             else Storage(_app_store_path(self.package))
         )
+        crash_dir = Path(self.storage.path).parent / "crash_queue"
+        self.crash_reporter = CrashReporter(
+            release=self.version,
+            platform_name="android" if current_platform().value == "android" else "python",
+            queue_dir=crash_dir,
+            default_tags={"app": self.name, "package": self.package},
+        )
+        self._anr_watchdog: AnrWatchdog | None = None
+        self._hot_reload_client: Any = None
         self._light_theme = Theme.light()
         self._dark_theme = dark_theme or Theme.dark()
         self._derive_dark_theme = dark_theme is None
@@ -895,6 +935,75 @@ class App:
                 self._apply_system_theme(dark)
             self.events.emit("app:system-theme", source="dark" if dark else "light")
             return
+        if kind == "fcm_token":
+            token = self.push_notifications._deliver_token(value)
+            self.events.emit("push:token", source=token)
+            return
+        if kind == "fcm_message":
+            msg = self.push_notifications._deliver_message(value)
+            self.events.emit("push:message", source=msg.message_id or msg.title)
+            return
+        if kind == "location":
+            if value.strip():
+                fix = self.location._deliver_update(value)
+                self.events.emit("location:update", source=f"{fix.latitude},{fix.longitude}")
+            return
+        if kind == "ble_scan":
+            if value.strip():
+                dev = self.ble._deliver_scan_result(value)
+                self.events.emit("ble:device", source=dev.address)
+            return
+        if kind == "nfc_tag":
+            if value.strip():
+                tag = self.nfc._deliver_tag(value)
+                self.events.emit("nfc:tag", source=tag.tag_id)
+            return
+        if kind == "deep_link":
+            if value.strip():
+                link = self.deep_links._deliver_link(value)
+                self.events.emit("app:deep_link", source=link.url)
+            return
+        if kind == "sensor":
+            if value.strip():
+                reading = self.sensors._deliver_reading(value)
+                self.events.emit("sensor:reading", source=reading.sensor.value)
+            return
+        if kind == "connectivity":
+            if value.strip():
+                status = self.connectivity._deliver_change(value)
+                self.events.emit("connectivity:change", source=status.connection_type.value)
+            return
+        if kind == "anr":
+            import json as _json
+
+            try:
+                data = _json.loads(value) if value.strip() else {}
+            except ValueError:
+                data = {}
+            report = AnrReport(
+                duration_ms=int(data.get("duration_ms") or 5000),
+                main_thread_stack=[],
+                all_threads=[],
+                source=str(data.get("source") or "android-looper"),
+            )
+            self.crash_reporter.capture_anr(report)
+            self.events.emit("app:anr", source=str(report.duration_ms))
+            return
+        if kind == "native_crash":
+            import json as _json
+
+            try:
+                data = _json.loads(value) if value.strip() else {}
+            except ValueError:
+                data = {}
+            crash_msg = f"{data.get('type', 'NativeCrash')}: {data.get('message', value)}"
+            self.crash_reporter.capture_message(
+                crash_msg,
+                level="fatal",
+                tags={"thread": str(data.get("thread") or "main"), "native": "true"},
+            )
+            self.events.emit("app:native_crash", source=crash_msg)
+            return
 
         screen = self.navigator.current
         if screen is None:
@@ -1040,6 +1149,61 @@ class App:
             raise ValueError("secret name must be a non-empty string")
         return bool(self.bridge.delete_secret(name))
 
+    def enable_crash_reporting(
+        self,
+        dsn: str | None = None,
+        *,
+        environment: str = "production",
+        anr_threshold_s: float = 5.0,
+        enable_anr_watchdog: bool = True,
+        install_excepthook: bool = True,
+        transport: TransportFn | None = None,
+    ) -> CrashReporter:
+        """Configure Sentry-compatible crash reporting and optional ANR watchdog."""
+        self.crash_reporter.configure(
+            dsn,
+            release=f"{self.package}@{self.version}",
+            environment=environment,
+            transport=transport,
+        )
+        if install_excepthook:
+            self.crash_reporter.install_excepthook()
+        if self._anr_watchdog is not None:
+            self._anr_watchdog.stop()
+            self._anr_watchdog = None
+        if enable_anr_watchdog:
+            self._anr_watchdog = AnrWatchdog(
+                self._call_on_ui,
+                threshold_s=anr_threshold_s,
+                poll_interval_s=min(0.5, max(0.05, anr_threshold_s / 4.0)),
+                reporter=self.crash_reporter,
+            )
+            self._anr_watchdog.start()
+        return self.crash_reporter
+
+    def enable_hot_reload(
+        self,
+        server_url: str,
+        *,
+        target_dir: str | Path | None = None,
+        poll_interval_s: float = 0.5,
+    ) -> Any:
+        """Start an on-device hot reload client polling ``server_url``."""
+        from .devtools import HotReloadClient
+
+        if self._hot_reload_client is not None:
+            self._hot_reload_client.stop()
+        dest = Path(target_dir) if target_dir is not None else Path(self.storage.path).parent
+        client = HotReloadClient(
+            self,
+            server_url=server_url,
+            target_dir=dest,
+            poll_interval_s=poll_interval_s,
+        )
+        client.start()
+        self._hot_reload_client = client
+        return client
+
     def stop(self) -> None:
         """Shut the app down and release subscriptions.
 
@@ -1047,6 +1211,13 @@ class App:
         called, so a partially initialised app cannot leak background work.
         """
         global _current
+        if self._hot_reload_client is not None:
+            self._hot_reload_client.stop()
+            self._hot_reload_client = None
+        if self._anr_watchdog is not None:
+            self._anr_watchdog.stop()
+            self._anr_watchdog = None
+        self.crash_reporter.uninstall_excepthook()
         self._scheduler.cancel_all()
         if self._snackbar is not None:
             self._snackbar._retire()

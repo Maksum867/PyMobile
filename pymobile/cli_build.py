@@ -35,6 +35,27 @@ def cmd_build(args: argparse.Namespace) -> int:
         config.abis = [args.abi]
     config.validate()
 
+    platform_target = getattr(args, "platform", "android")
+    if platform_target == "ios":
+        from .compiler.backends.ios import EXPERIMENTAL_IOS_WARNING, IosBackend
+
+        cli._out.warn(EXPERIMENTAL_IOS_WARNING)
+        ios_result = IosBackend().build(
+            config,
+            output_dir=config.output_path / "ios",
+            compile_xcode=bool(getattr(args, "xcode_build", False)),
+        )
+        for warning in ios_result.warnings:
+            if warning != EXPERIMENTAL_IOS_WARNING:
+                cli._out.warn(warning)
+        cli._out.ok(
+            f"generated experimental iOS project at {ios_result.project_dir} "
+            f"({ios_result.packaged_files} Python files bundled)"
+        )
+        cli._out.field("package_swift", ios_result.package_swift_path)
+        cli._out.field("info_plist", ios_result.plist_path)
+        return 0
+
     if args.clean:
         cli._clean(config)
 

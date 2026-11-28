@@ -7,16 +7,18 @@ caches it. Tests and previews override it with :func:`set_bridge`.
 from __future__ import annotations
 
 from ...log import get_logger
-from ..platform import is_android
+from ..platform import is_android, is_ios
 from .android import AndroidBridge
 from .base import Bridge, BridgeCall, NotificationSpec, PickedFile, pick_filters
 from .gui import GuiBridge, WebBridge
+from .ios import IosBridge
 from .jni import JNIBridge
 from .stub import StubBridge
 
 __all__ = [
     "Bridge",
     "AndroidBridge",
+    "IosBridge",
     "BridgeCall",
     "NotificationSpec",
     "PickedFile",
@@ -47,6 +49,10 @@ def get_bridge() -> Bridge:
                 candidate = JNIBridge()
             if not candidate.is_available():  # pragma: no cover - device-only path
                 _log.warning("Android detected but no native bridge is available; using the stub")
+                candidate = StubBridge()
+        elif is_ios():
+            candidate = IosBridge()
+            if not candidate.is_available():  # pragma: no cover - device-only path
                 candidate = StubBridge()
         else:
             candidate = StubBridge()

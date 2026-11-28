@@ -1,0 +1,179 @@
+"""{{name}} — built with PyMobile (CRUD + Auth + Sync template)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from pymobile import (
+    App,
+    Button,
+    ButtonVariant,
+    Color,
+    Column,
+    EdgeInsets,
+    Label,
+    List,
+    ListTile,
+    ModelStore,
+    Row,
+    Screen,
+    Style,
+    TextInput,
+    Validator,
+    Widget,
+)
+
+
+@dataclass
+class TaskItem:
+    id: str
+    title: str
+    done: bool = False
+    synced: bool = False
+
+
+class LoginScreen(Screen):
+    """Sign-in screen storing an authentication token securely."""
+
+    title = "{{name}} · Sign in"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.email = ""
+        self.password = ""
+        self.error_text = ""
+
+    def build(self) -> Widget:
+        self.email_field = TextInput(
+            value=self.email,
+            placeholder="Email address",
+            keyboard="email",
+            on_change=lambda v: setattr(self, "email", v),
+        )
+        self.password_field = TextInput(
+            value=self.password,
+            placeholder="Password (min 6 chars)",
+            password=True,
+            on_change=lambda v: setattr(self, "password", v),
+        )
+        children: list[Widget] = [
+            Label("Welcome back", style=Style(font_size=24, bold=True, color=Color.PRIMARY)),
+            self.email_field,
+            self.password_field,
+        ]
+        if self.error_text:
+            children.append(Label(self.error_text, style=Style(color=Color.ERROR)))
+        children.append(Button("Sign in", on_press=self.on_login))
+        return Column(*children, spacing=12, style=Style(padding=EdgeInsets.all(24)))
+
+    def on_login(self) -> None:
+        validator = Validator({"email": ["required", "email"], "password": ["required", {"min_length": 6}]})
+        errors = validator.validate({"email": self.email, "password": self.password})
+        if errors:
+            self.error_text = "; ".join(f"{k}: {v}" for k, v in errors.items())
+            self.refresh()
+            return
+        self.app.save_secret("auth_token", f"demo-jwt-for:{self.email.strip()}")
+        self.app.storage.set("user_email", self.email.strip())
+        self.app.replace(TasksScreen())
+
+
+class TasksScreen(Screen):
+    """CRUD task list backed by ModelStore with authenticated remote sync."""
+
+    title = "{{name}} · Tasks"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.draft = ""
+        self.sync_status = "Ready"
+
+    def _store(self) -> ModelStore[TaskItem]:
+        return ModelStore(self.app.storage, TaskItem, key="tasks")
+
+    def build(self) -> Widget:
+        items = self._store().all()
+        user = self.app.storage.get("user_email", "guest")
+        return Column(
+            Row(
+                Label(f"Signed in: {user}", style=Style(color=Color.TEXT_MUTED)),
+                Button("Sign out", variant=ButtonVariant.TEXT, on_press=self.on_sign_out),
+                spacing=8,
+            ),
+            Row(
+                TextInput(
+                    value=self.draft,
+                    placeholder="New task title",
+                    on_change=lambda v: setattr(self, "draft", v),
+                ),
+                Button("Add", on_press=self.on_add),
+                spacing=8,
+            ),
+            Row(
+                Button("Sync", on_press=self.on_sync),
+                Label(self.sync_status, style=Style(color=Color.TEXT_MUTED)),
+                spacing=12,
+            ),
+            List(
+                item_count=len(items),
+                builder=lambda i: self._row(items[i]),
+            ),
+            spacing=12,
+            style=Style(padding=EdgeInsets.all(20)),
+        )
+
+    def _row(self, item: TaskItem) -> Widget:
+        badge = "done" if item.done else "open"
+        sync_label = "synced" if item.synced else "pending"
+        return ListTile(
+            title=item.title,
+            subtitle=f"{badge} · {sync_label}",
+            on_press=lambda: self.on_toggle(item.id),
+            on_long_press=lambda: self.on_delete(item.id),
+        )
+
+    def on_add(self) -> None:
+        title = self.draft.strip()
+        if not title:
+            return
+        store = self._store()
+        store.put(TaskItem(id=f"task-{len(store.all()) + 1}", title=title))
+        self.draft = ""
+        self.refresh()
+
+    def on_toggle(self, item_id: str) -> None:
+        store = self._store()
+        item = store.get(item_id)
+        if item is not None:
+            store.edit(item_id, done=not item.done, synced=False)
+            self.refresh()
+
+    def on_delete(self, item_id: str) -> None:
+        self._store().delete(item_id)
+        self.refresh()
+
+    def on_sync(self) -> None:
+        token = self.app.load_secret("auth_token") or ""
+        store = self._store()
+        pending = [item for item in store.all() if not item.synced]
+        # Replace with your real API endpoint when deploying:
+        # self.app.http.post("/sync/tasks", json=[...], headers={"Authorization": f"Bearer {token}"})
+        for item in pending:
+            store.edit(item.id, synced=True)
+        self.sync_status = f"Synced {len(pending)} item(s)" if token else "No token"
+        self.refresh()
+
+    def on_sign_out(self) -> None:
+        self.app.delete_secret("auth_token")
+        self.app.replace(LoginScreen())
+
+
+def main() -> None:
+    """Application entry point."""
+    app = App("{{name}}")
+    first = TasksScreen() if app.load_secret("auth_token") else LoginScreen()
+    app.run(first)
+
+
+if __name__ == "__main__":
+    main()

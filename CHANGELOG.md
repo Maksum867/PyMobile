@@ -3,6 +3,48 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project uses [semantic versioning](https://semver.org/).
 
+## [0.16.0] — 2026-11-28
+
+### Added
+
+- **Top-level `Q` export** for `ModelStore` query expressions (`from pymobile import Q`).
+- **Native Android wheel bundling & 16 KB ELF compliance:** `pymobile wheels` CLI,
+  Android wheel compatibility checks, `wheel_loader` runtime support, and
+  `PT_LOAD` 16 KB alignment verification (`elf_load_alignments`).
+- **Native Android plugin API:** `NativePlugin`, `pymobile plugin {add,list,check}`,
+  manifest XML merging, Java/JAR/`libs` packaging, and `ServiceRpc` JNI reflection
+  RPC channel (`__service_call__` / `__service_result__`) for calling Java
+  services and plugins without `pyjnius` or recompiling `libpymobile.so`.
+- **23 essential mobile APIs (`DEVICE_API_CATALOG`):** Camera, Location, Biometrics,
+  Push Notifications (FCM), Foreground Service, BLE, NFC, Maps, In-App Purchases,
+  Deep Links, Contacts, Sensors (backed by Android `SensorManager`), Connectivity,
+  Device Info, Calendar, plus corresponding Android `Permission` enum members and
+  manifest `<intent-filter>` deep link declarations (`deep_link_schemes`).
+- **Crash reporting & ANR watchdog:** Sentry-compatible `CrashReporter`,
+  `AnrWatchdog`, `Breadcrumb`, `CrashEvent`, `AnrReport`, `App.enable_crash_reporting`,
+  and Java `CrashAnrMonitor`.
+- **On-device Hot Reload & Interactive Widget Inspector:** `HotReloadServer`,
+  `HotReloadClient` (with `.pyc` cache invalidation), `inspect_widget_tree`,
+  `pymobile inspect`, `pymobile hot-reload`, and `WebPreview` inspector mode.
+- **Integration testing & real-renderer golden tests:** `AdbDeviceTarget`,
+  `IntegrationDriver`, `RendererGoldenTester`, and `assert_renderer_golden`.
+- **Experimental SwiftUI / CPython iOS backend:** `Platform.IOS`, `IosBridge`,
+  `IosBackend`, and `pymobile build --platform ios` (`--xcode-build`).
+- **Verified package registry (114 packages):** `pymobile/compiler/package_registry.py`
+  and `pymobile registry {list,check,smoke}` with on-device ADB smoke test generation.
+- **Starter app templates:** `crud-auth-sync`, `offline-first`, and `data-app`
+  added to `pymobile init --template`.
+- **LTS policy:** `docs/LTS.md` and updated `.github/FUNDING.yml`.
+
+### Fixed
+
+- Preserve `EditText` / `SearchBar` focus, selection cursor, and soft keyboard
+  across partial `ViewGroup` patches and screen rebuilds (`ViewUpdates.java`,
+  `MainActivity.java`).
+- Replace Java 8 lambdas in `BiometricService.java` with anonymous classes for
+  `-bootclasspath android.jar` compatibility.
+- Accept optional `timeout_ms` on `BleManager.start_scan(...)`.
+
 ## [0.15.1] — 2026-11-21
 
 ### Added

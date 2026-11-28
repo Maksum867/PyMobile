@@ -1,0 +1,136 @@
+"""{{name}} — built with PyMobile (Offline-First template)."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+from pymobile import (
+    App,
+    Button,
+    Color,
+    Column,
+    EdgeInsets,
+    Label,
+    List,
+    ListTile,
+    ModelStore,
+    Row,
+    Screen,
+    Style,
+    TextInput,
+    Widget,
+)
+
+
+@dataclass
+class OfflineNote:
+    id: str
+    body: str
+    updated_at: float
+    synced: bool = False
+
+
+@dataclass
+class OutboxMutation:
+    id: str
+    op: str
+    record_id: str
+    payload: str
+
+
+class OfflineNotesScreen(Screen):
+    """Local-first notes screen with outbox queue and connectivity-aware sync."""
+
+    title = "{{name}} · Offline-First"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.draft = ""
+        self._unsub = None
+
+    def on_mount(self) -> None:
+        if self._unsub is None:
+            self._unsub = self.app.connectivity.on_change(lambda status: self._on_network(status.connected))
+
+    def on_unmount(self) -> None:
+        if self._unsub is not None:
+            self._unsub()
+            self._unsub = None
+
+    def _notes(self) -> ModelStore[OfflineNote]:
+        return ModelStore(self.app.storage, OfflineNote, key="offline_notes")
+
+    def _outbox(self) -> ModelStore[OutboxMutation]:
+        return ModelStore(self.app.storage, OutboxMutation, key="outbox_queue")
+
+    def build(self) -> Widget:
+        net = self.app.connectivity.status()
+        notes = self._notes().all()
+        queued = len(self._outbox().all())
+        status_label = f"Network: {'online' if net.connected else 'offline'} ({net.connection_type.value}) · Outbox: {queued}"
+        return Column(
+            Label("Offline-First Workspace", style=Style(font_size=22, bold=True, color=Color.PRIMARY)),
+            Label(status_label, style=Style(color=Color.TEXT_MUTED)),
+            Row(
+                TextInput(
+                    value=self.draft,
+                    placeholder="Write a note (works offline)...",
+                    on_change=lambda v: setattr(self, "draft", v),
+                ),
+                Button("Save", on_press=self.on_save),
+                spacing=8,
+            ),
+            Button(f"Flush Outbox ({queued})", on_press=self.on_flush_outbox),
+            List(
+                item_count=len(notes),
+                builder=lambda i: ListTile(
+                    title=notes[i].body,
+                    subtitle="synced" if notes[i].synced else "queued locally",
+                ),
+            ),
+            spacing=12,
+            style=Style(padding=EdgeInsets.all(20)),
+        )
+
+    def on_save(self) -> None:
+        text = self.draft.strip()
+        if not text:
+            return
+        notes = self._notes()
+        outbox = self._outbox()
+        rec_id = f"note-{int(time.time() * 1000)}-{len(notes.all()) + 1}"
+        notes.put(OfflineNote(id=rec_id, body=text, updated_at=time.time(), synced=False))
+        outbox.put(OutboxMutation(id=f"mut-{rec_id}", op="upsert", record_id=rec_id, payload=text))
+        self.draft = ""
+        if self.app.connectivity.is_online():
+            self.on_flush_outbox()
+        else:
+            self.refresh()
+
+    def _on_network(self, connected: bool) -> None:
+        if connected:
+            self.on_flush_outbox()
+        else:
+            self.refresh()
+
+    def on_flush_outbox(self) -> None:
+        if not self.app.connectivity.is_online():
+            self.app.toast("Offline: mutations remain queued locally")
+            return
+        notes = self._notes()
+        outbox = self._outbox()
+        for mut in outbox.all():
+            if notes.get(mut.record_id) is not None:
+                notes.edit(mut.record_id, synced=True)
+            outbox.delete(mut.id)
+        self.refresh()
+
+
+def main() -> None:
+    """Application entry point."""
+    App("{{name}}").run(OfflineNotesScreen())
+
+
+if __name__ == "__main__":
+    main()

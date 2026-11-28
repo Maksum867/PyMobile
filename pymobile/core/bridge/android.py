@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
+import time
+from collections import deque
 from typing import Any
 
 from ...errors import BridgeError
@@ -57,14 +60,142 @@ class AndroidBridge(Bridge):
     def __init__(self) -> None:
         self._native = native_module()
         self._granted: set[str] = set()
+        self._service_invoker: Any = None
+        self._init_service_rpc()
 
     @classmethod
-    def with_native(cls, native: Any) -> AndroidBridge:
+    def with_native(cls, native: Any, *, service_invoker: Any = None) -> AndroidBridge:
         """Build a bridge around an explicit native module (tests, custom runtimes)."""
         bridge = cls.__new__(cls)
         bridge._native = native
         bridge._granted = set()
+        bridge._service_invoker = service_invoker
+        bridge._init_service_rpc()
         return bridge
+
+    def _init_service_rpc(self) -> None:
+        self._buffered_events: deque[tuple[str, str, str]] = deque()
+        self._service_results: dict[str, tuple[bool, Any, str]] = {}
+        self._service_seq = 0
+        self._service_lock = threading.Lock()
+        self._service_cv = threading.Condition(self._service_lock)
+        self._next_event_owner: int | None = None
+
+    def _record_service_result(self, call_id: str, raw_payload: str) -> None:
+        try:
+            payload = json.loads(raw_payload)
+            ok = bool(payload.get("ok"))
+            value = payload.get("value")
+            err = str(payload.get("error") or "")
+        except ValueError:
+            ok, value, err = False, None, "invalid JSON service response"
+        with self._service_cv:
+            self._service_results[call_id] = (ok, value, err)
+            self._service_cv.notify_all()
+
+    def _invoke_service(self, class_name: str, method: str, *args: Any, default: Any = None) -> Any:
+        """Call a static method on a Java service helper via RPC, ``jnius``, or an invoker."""
+        invoker = getattr(self, "_service_invoker", None)
+        if invoker is not None:
+            return invoker(class_name, method, *args)
+        try:
+            from jnius import autoclass  # type: ignore[import-not-found]
+        except Exception:
+            return self._invoke_service_rpc(class_name, method, *args, default=default)
+        try:
+            target = autoclass(class_name)
+            return getattr(target, method)(*args)
+        except Exception:
+            _log.exception("service call %s.%s failed", class_name, method)
+            return default
+
+    def _invoke_service_rpc(
+        self, class_name: str, method: str, *args: Any, default: Any = None
+    ) -> Any:
+        """Invoke a static Java method through ``Native.render`` + ``dispatchEvent`` RPC."""
+        native = self._native
+        if native is None:
+            return default
+        render_fn = getattr(native, "render", None)
+        next_ev_fn = getattr(native, "next_event", None)
+        if render_fn is None or next_ev_fn is None:
+            return default
+
+        with self._service_lock:
+            self._service_seq += 1
+            call_id = f"__svc_{self._service_seq}"
+            owner = self._next_event_owner
+
+        request = {
+            "__service_call__": {
+                "id": call_id,
+                "class": class_name,
+                "method": method,
+                "args": list(args),
+            }
+        }
+        try:
+            render_fn(json.dumps(request, ensure_ascii=False))
+        except Exception:
+            _log.exception("service RPC dispatch %s.%s failed", class_name, method)
+            return default
+
+        timeout_s = (
+            90.0 if method in ("authenticate", "takePhoto", "recordVideo", "readTag") else 10.0
+        )
+        deadline = time.monotonic() + timeout_s
+        me = threading.get_ident()
+        pump_directly = owner is None or owner == me
+
+        if pump_directly:
+            while True:
+                with self._service_lock:
+                    if call_id in self._service_results:
+                        ok, value, err = self._service_results.pop(call_id)
+                        break
+                remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+                if time.monotonic() >= deadline:
+                    return default
+                try:
+                    raw = next_ev_fn(min(remaining_ms, 500))
+                except Exception:
+                    return default
+                if raw is None:
+                    if time.monotonic() >= deadline:
+                        return default
+                    continue
+                wid, kind, val = str(raw[0]), str(raw[1]), str(raw[2])
+                if kind == "__service_result__":
+                    self._record_service_result(wid, val)
+                else:
+                    with self._service_lock:
+                        self._buffered_events.append((wid, kind, val))
+        else:
+            with self._service_cv:
+                while call_id not in self._service_results:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        return default
+                    self._service_cv.wait(timeout=rem)
+                ok, value, err = self._service_results.pop(call_id)
+
+        if not ok:
+            _log.warning("service RPC %s.%s failed: %s", class_name, method, err)
+            return default
+        return value
+
+    def _invoke_service_json(
+        self, class_name: str, method: str, *args: Any, default: Any = None
+    ) -> Any:
+        raw = self._invoke_service(class_name, method, *args, default=None)
+        if raw is None or raw == "":
+            return default
+        if isinstance(raw, (dict, list, bool, int, float)):
+            return raw
+        try:
+            return json.loads(str(raw))
+        except ValueError:
+            return default
 
     def is_available(self) -> bool:
         """Whether the app is running inside the Android runtime."""
@@ -369,16 +500,593 @@ class AndroidBridge(Bridge):
                 _log.exception("finish_app failed")
         return False
 
+    # -- native plugins ----------------------------------------------------
+    def call_native_plugin(
+        self,
+        plugin: str,
+        java_class: str,
+        method: str,
+        args: tuple[Any, ...] = (),
+    ) -> Any:
+        """Invoke a static method on a native plugin Java class."""
+        return self._invoke_service(java_class, method, *args, default=None)
+
+    # -- push notifications (FCM) ------------------------------------------
+    def push_get_token(self) -> str:
+        result = self._invoke_service(
+            "org.pymobile.app.services.PushMessagingService", "getToken", default=""
+        )
+        return str(result or "")
+
+    def push_delete_token(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PushMessagingService", "deleteToken", default=False
+            )
+        )
+
+    def push_subscribe(self, topic: str) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PushMessagingService",
+                "subscribe",
+                topic,
+                default=False,
+            )
+        )
+
+    def push_unsubscribe(self, topic: str) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PushMessagingService",
+                "unsubscribe",
+                topic,
+                default=False,
+            )
+        )
+
+    # -- camera ------------------------------------------------------------
+    def camera_available(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.CameraService", "isAvailable", default=False
+            )
+        )
+
+    def capture_photo(
+        self,
+        *,
+        facing: str = "back",
+        flash: str = "auto",
+        quality: int = 90,
+        save_to: str = "",
+    ) -> dict[str, Any] | None:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.CameraService",
+            "takePhoto",
+            facing,
+            flash,
+            int(quality),
+            save_to,
+            default=None,
+        )
+        return result if isinstance(result, dict) else None
+
+    def capture_video(
+        self,
+        *,
+        facing: str = "back",
+        max_duration_s: int = 0,
+        quality: str = "high",
+    ) -> dict[str, Any] | None:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.CameraService",
+            "recordVideo",
+            facing,
+            int(max_duration_s),
+            quality,
+            default=None,
+        )
+        return result if isinstance(result, dict) else None
+
+    # -- geolocation -------------------------------------------------------
+    def location_enabled(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.LocationService", "isEnabled", default=False
+            )
+        )
+
+    def get_location(
+        self,
+        *,
+        accuracy: str = "high",
+        timeout_s: float = 15.0,
+    ) -> dict[str, Any] | None:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.LocationService",
+            "getCurrent",
+            accuracy,
+            float(timeout_s),
+            default=None,
+        )
+        return result if isinstance(result, dict) else None
+
+    def start_location_updates(
+        self,
+        *,
+        accuracy: str = "balanced",
+        min_interval_ms: int = 5000,
+        min_distance_m: float = 10.0,
+    ) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.LocationService",
+                "startUpdates",
+                accuracy,
+                int(min_interval_ms),
+                float(min_distance_m),
+                default=False,
+            )
+        )
+
+    def stop_location_updates(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.LocationService", "stopUpdates", default=False
+            )
+        )
+
+    # -- biometrics --------------------------------------------------------
+    def biometric_status(self) -> str:
+        result = self._invoke_service(
+            "org.pymobile.app.services.BiometricService",
+            "status",
+            default="unavailable",
+        )
+        return str(result or "unavailable")
+
+    def authenticate_biometric(
+        self,
+        reason: str,
+        *,
+        title: str = "Authenticate",
+        subtitle: str = "",
+        negative_button: str = "Cancel",
+        allow_device_credential: bool = True,
+    ) -> dict[str, Any]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.BiometricService",
+            "authenticate",
+            title,
+            subtitle,
+            reason,
+            negative_button,
+            bool(allow_device_credential),
+            default=None,
+        )
+        if isinstance(result, dict):
+            return result
+        return {
+            "authenticated": False,
+            "error_code": "unavailable",
+            "error_message": "Biometric service unavailable",
+            "method": "",
+        }
+
+    # -- foreground service ------------------------------------------------
+    def start_foreground_service(
+        self,
+        *,
+        title: str,
+        body: str = "",
+        service_type: str = "dataSync",
+        notification_id: int = 9001,
+        channel_id: str = "pymobile.foreground",
+        channel_name: str = "Background Service",
+        icon: str | None = None,
+    ) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PyMobileForegroundService",
+                "start",
+                title,
+                body,
+                service_type,
+                int(notification_id),
+                channel_id,
+                channel_name,
+                icon or "",
+                default=False,
+            )
+        )
+
+    def update_foreground_service(self, *, title: str, body: str = "") -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PyMobileForegroundService",
+                "update",
+                title,
+                body,
+                default=False,
+            )
+        )
+
+    def stop_foreground_service(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PyMobileForegroundService",
+                "stop",
+                default=False,
+            )
+        )
+
+    # -- BLE ---------------------------------------------------------------
+    def ble_available(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.BleService", "isAvailable", default=False
+            )
+        )
+
+    def ble_start_scan(self, *, service_uuids: list[str] | None = None) -> list[dict[str, Any]]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.BleService",
+            "startScan",
+            json.dumps(service_uuids or []),
+            default=[],
+        )
+        return result if isinstance(result, list) else []
+
+    def ble_stop_scan(self) -> bool:
+        return bool(
+            self._invoke_service("org.pymobile.app.services.BleService", "stopScan", default=False)
+        )
+
+    def ble_connect(self, address: str) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.BleService", "connect", address, default=False
+            )
+        )
+
+    def ble_disconnect(self, address: str) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.BleService", "disconnect", address, default=False
+            )
+        )
+
+    def ble_read(self, address: str, service_uuid: str, char_uuid: str) -> bytes:
+        raw = self._invoke_service(
+            "org.pymobile.app.services.BleService",
+            "readCharacteristic",
+            address,
+            service_uuid,
+            char_uuid,
+            default="",
+        )
+        if not raw:
+            return b""
+        import base64
+
+        return base64.b64decode(str(raw))
+
+    def ble_write(
+        self,
+        address: str,
+        service_uuid: str,
+        char_uuid: str,
+        data: bytes,
+        *,
+        with_response: bool = True,
+    ) -> bool:
+        import base64
+
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.BleService",
+                "writeCharacteristic",
+                address,
+                service_uuid,
+                char_uuid,
+                base64.b64encode(data).decode("ascii"),
+                bool(with_response),
+                default=False,
+            )
+        )
+
+    # -- NFC ---------------------------------------------------------------
+    def nfc_available(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.NfcService", "isAvailable", default=False
+            )
+        )
+
+    def nfc_read_tag(self, *, timeout_s: float = 10.0) -> dict[str, Any] | None:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.NfcService",
+            "readTag",
+            float(timeout_s),
+            default=None,
+        )
+        return result if isinstance(result, dict) else None
+
+    def nfc_write_text(self, text: str, *, language: str = "en") -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.NfcService",
+                "writeText",
+                text,
+                language,
+                default=False,
+            )
+        )
+
+    # -- Maps --------------------------------------------------------------
+    def maps_open_location(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        label: str = "",
+        zoom: int = 15,
+    ) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.MapsService",
+                "openLocation",
+                float(latitude),
+                float(longitude),
+                label,
+                int(zoom),
+                default=False,
+            )
+        )
+
+    def maps_open_directions(
+        self,
+        dest_lat: float,
+        dest_lng: float,
+        *,
+        origin_lat: float | None = None,
+        origin_lng: float | None = None,
+        mode: str = "driving",
+    ) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.MapsService",
+                "openDirections",
+                float(dest_lat),
+                float(dest_lng),
+                "" if origin_lat is None else str(origin_lat),
+                "" if origin_lng is None else str(origin_lng),
+                mode,
+                default=False,
+            )
+        )
+
+    def maps_geocode(self, address: str) -> dict[str, float] | None:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.MapsService",
+            "geocode",
+            address,
+            default=None,
+        )
+        return result if isinstance(result, dict) else None
+
+    def maps_reverse_geocode(self, latitude: float, longitude: float) -> str:
+        return str(
+            self._invoke_service(
+                "org.pymobile.app.services.MapsService",
+                "reverseGeocode",
+                float(latitude),
+                float(longitude),
+                default="",
+            )
+            or ""
+        )
+
+    # -- In-App Purchases --------------------------------------------------
+    def iap_available(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.IapService", "isAvailable", default=False
+            )
+        )
+
+    def iap_query_products(
+        self, product_ids: list[str], *, product_type: str = "inapp"
+    ) -> list[dict[str, Any]]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.IapService",
+            "queryProducts",
+            json.dumps(product_ids),
+            product_type,
+            default=[],
+        )
+        return result if isinstance(result, list) else []
+
+    def iap_purchase(
+        self, product_id: str, *, product_type: str = "inapp"
+    ) -> dict[str, Any] | None:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.IapService",
+            "purchase",
+            product_id,
+            product_type,
+            default=None,
+        )
+        return result if isinstance(result, dict) else None
+
+    def iap_acknowledge(self, purchase_token: str) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.IapService",
+                "acknowledge",
+                purchase_token,
+                default=False,
+            )
+        )
+
+    def iap_consume(self, purchase_token: str) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.IapService",
+                "consume",
+                purchase_token,
+                default=False,
+            )
+        )
+
+    def iap_restore_purchases(self) -> list[dict[str, Any]]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.IapService", "restorePurchases", default=[]
+        )
+        return result if isinstance(result, list) else []
+
+    # -- Deep links --------------------------------------------------------
+    def initial_deep_link(self) -> str | None:
+        result = self._invoke_service(
+            "org.pymobile.app.services.DeepLinkService", "initialLink", default=""
+        )
+        text = str(result or "").strip()
+        return text or None
+
+    # -- Contacts ----------------------------------------------------------
+    def contacts_list(self, *, query: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.DeviceExtrasService",
+            "listContacts",
+            query,
+            int(limit),
+            default=[],
+        )
+        return result if isinstance(result, list) else []
+
+    # -- Sensors -----------------------------------------------------------
+    def sensor_read(self, sensor_type: str) -> dict[str, Any] | None:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.DeviceExtrasService",
+            "readSensor",
+            sensor_type,
+            default=None,
+        )
+        return result if isinstance(result, dict) else None
+
+    def sensor_start(self, sensor_type: str, *, sampling_ms: int = 50) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.DeviceExtrasService",
+                "startSensor",
+                sensor_type,
+                int(sampling_ms),
+                default=False,
+            )
+        )
+
+    def sensor_stop(self, sensor_type: str) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.DeviceExtrasService",
+                "stopSensor",
+                sensor_type,
+                default=False,
+            )
+        )
+
+    # -- Connectivity & Device Info & Calendar -----------------------------
+    def network_status(self) -> dict[str, Any]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.DeviceExtrasService",
+            "networkStatus",
+            default=None,
+        )
+        if isinstance(result, dict):
+            return result
+        return {"connected": False, "connection_type": "none", "metered": False}
+
+    def device_info(self) -> dict[str, Any]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.DeviceExtrasService",
+            "deviceInfo",
+            default=None,
+        )
+        if isinstance(result, dict):
+            return result
+        return {"platform": "android"}
+
+    def battery_info(self) -> dict[str, Any]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.DeviceExtrasService",
+            "batteryInfo",
+            default=None,
+        )
+        if isinstance(result, dict):
+            return result
+        return {"level": 100, "charging": False, "power_save_mode": False}
+
+    def calendar_list_events(
+        self, *, start_ts: float = 0.0, end_ts: float = 0.0
+    ) -> list[dict[str, Any]]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.DeviceExtrasService",
+            "listCalendarEvents",
+            float(start_ts),
+            float(end_ts),
+            default=[],
+        )
+        return result if isinstance(result, list) else []
+
+    def calendar_create_event(
+        self,
+        *,
+        title: str,
+        start_ts: float,
+        end_ts: float,
+        description: str = "",
+        location: str = "",
+    ) -> str:
+        return str(
+            self._invoke_service(
+                "org.pymobile.app.services.DeviceExtrasService",
+                "createCalendarEvent",
+                title,
+                float(start_ts),
+                float(end_ts),
+                description,
+                location,
+                default="",
+            )
+            or ""
+        )
+
     # -- events ------------------------------------------------------------
     def next_event(self, timeout_ms: int = -1) -> tuple[str, str, str] | None:
         """Block until the UI thread reports an interaction."""
+        with self._service_lock:
+            if self._buffered_events:
+                return self._buffered_events.popleft()
         if self._native is None:
             return None
-        result = self._native.next_event(timeout_ms)
-        if result is None:
-            return None
-        widget_id, kind, value = result
-        return str(widget_id), str(kind), str(value)
+        me = threading.get_ident()
+        while True:
+            with self._service_lock:
+                self._next_event_owner = me
+            try:
+                result = self._native.next_event(timeout_ms)
+            finally:
+                with self._service_lock:
+                    if self._next_event_owner == me:
+                        self._next_event_owner = None
+            if result is None:
+                return None
+            widget_id, kind, value = str(result[0]), str(result[1]), str(result[2])
+            if kind == "__service_result__":
+                self._record_service_result(widget_id, value)
+                continue
+            return widget_id, kind, value
 
 
 class NativeAudioPlayer:

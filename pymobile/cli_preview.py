@@ -470,3 +470,79 @@ def cmd_check_ui(args: argparse.Namespace) -> int:
         if app is not None and app is not previous_app:
             app.stop()
         set_bridge(previous_bridge)
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    """Inspect the rendered widget tree (props, styles, bounds, and data-wid)."""
+    from .core.app import App
+    from .core.bridge import StubBridge, active_bridge, set_bridge
+    from .core.devtools import find_inspected_node, format_inspector_tree, inspect_widget_tree
+
+    config = cli._load(args)
+    entry = cli._entrypoint(config)
+    bridge = StubBridge(verbose=False)
+    previous_bridge = active_bridge()
+    set_bridge(bridge)
+    previous_app = App.current()
+    try:
+        cli._execute(config, entry)
+        cli._navigate(args, config)
+        tree = bridge.last_tree
+        if tree is None:
+            raise PyMobileError(
+                "The app rendered nothing.",
+                hint="Make sure the entry point calls App(...).run(SomeScreen()).",
+            )
+        width, parsed_height = cli._parse_size(getattr(args, "size", None))
+        inspected = inspect_widget_tree(tree, width=width, height=parsed_height or 640)
+        target_wid = getattr(args, "wid", None)
+        payload: dict[str, Any] = inspected
+        if target_wid:
+            node = find_inspected_node(inspected, target_wid)
+            if node is None:
+                raise PyMobileError(f"Widget id {target_wid!r} not found in rendered tree.")
+            payload = node
+        if getattr(args, "json", False):
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            cli._safe_print(format_inspector_tree(payload))
+        return 0
+    finally:
+        app = App.current()
+        if app is not None and app is not previous_app:
+            app.stop()
+        set_bridge(previous_bridge)
+
+
+def cmd_hot_reload(args: argparse.Namespace) -> int:
+    """Serve live Python source deltas for on-device hot reload."""
+    from .core.devtools import HotReloadServer, adb_reverse_port
+
+    config = cli._load(args)
+    port = int(getattr(args, "port", 8766))
+    host = getattr(args, "host", "127.0.0.1")
+    server = HotReloadServer(config.source_path, host=host, port=port, package=config.package)
+    bound_port = server.start(watch=True, poll_interval=float(getattr(args, "interval", 0.4)))
+    cli._out.ok(f"hot-reload server listening on http://{host}:{bound_port}")
+
+    if getattr(args, "adb_reverse", False):
+        import shutil
+
+        adb_bin = shutil.which("adb") or "adb"
+        if adb_reverse_port(adb_bin, bound_port, serial=getattr(args, "device", None)):
+            cli._out.ok(f"adb reverse tcp:{bound_port} -> tcp:{bound_port} active")
+        else:
+            cli._out.warn("adb reverse failed (no connected Android device or adb missing)")
+
+    if getattr(args, "once", False):
+        server.stop()
+        return 0
+
+    cli._out.hint("watching for .py edits; press Ctrl+C to stop")
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        cli._out.info("stopping hot-reload server")
+        server.stop()
+        return 0

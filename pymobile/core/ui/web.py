@@ -214,14 +214,25 @@ _PAGE = """<!doctype html>
   #snack span {{ flex: 1; }}
   #snack button {{ font: inherit; font-weight: 700; border: 0; background: none;
                    color: var(--snack-action); cursor: pointer; padding: 8px; }}
+  #inspect-toggle {{ margin-left: auto; font-size: 12px; opacity: .85; }}
+  #inspector-panel {{ display: none; border-top: 1px solid var(--line); background: var(--bar-bg);
+                      padding: 10px 14px; font-size: 12px; max-height: 220px; overflow: auto; }}
+  #inspector-panel pre {{ margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; }}
+  .pm-inspect-highlight {{ outline: 2px solid var(--primary) !important; outline-offset: 2px; }}
 </style>
 </head>
 <body>
 <div class="phone">
   <div class="bar"><span id="title">{title}</span>
     <button id="back" style="display:none" onclick="send('system','back','')">← back</button>
+    <button id="inspect-toggle" title="Toggle Widget Inspector"
+            onclick="toggleInspector()">Inspect</button>
   </div>
   <div class="screen" id="screen">{body}</div>
+  <aside id="inspector-panel" aria-label="Widget Inspector">
+    <strong>Widget Inspector</strong> — click any widget to inspect its props and bounds
+    <pre id="inspector-details"></pre>
+  </aside>
   <div class="status" id="status"></div>
   <div id="modals"></div>
   <div id="snack"><span id="snack-text"></span>
@@ -341,6 +352,31 @@ function apply(state) {{
       again.setSelectionRange(start, start); }}
   }}
 }}
+let inspectMode = false;
+function toggleInspector() {{
+  inspectMode = !inspectMode;
+  const panel = document.getElementById('inspector-panel');
+  const btn = document.getElementById('inspect-toggle');
+  panel.style.display = inspectMode ? 'block' : 'none';
+  btn.style.fontWeight = inspectMode ? '700' : '500';
+  document.querySelectorAll('.pm-inspect-highlight')
+    .forEach(el => el.classList.remove('pm-inspect-highlight'));
+}}
+document.getElementById('screen').addEventListener('click', async function(ev) {{
+  if (!inspectMode) return;
+  const target = ev.target && ev.target.closest ? ev.target.closest('[data-wid]') : null;
+  if (!target) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  document.querySelectorAll('.pm-inspect-highlight')
+    .forEach(el => el.classList.remove('pm-inspect-highlight'));
+  target.classList.add('pm-inspect-highlight');
+  const wid = target.dataset.wid;
+  const res = await fetch(url('/inspect', {{wid}}));
+  const data = await res.json();
+  document.getElementById('inspector-details').textContent =
+    JSON.stringify(data.selected || data.tree, null, 2);
+}}, true);
 async function poll() {{
   try {{ apply(await (await fetch(url('/state', {{v: version}}))).json()); }}
   catch (e) {{ document.getElementById('status').textContent = 'disconnected'; }}
@@ -1453,6 +1489,20 @@ class WebPreview:
             "chrome": self._theme_vars(),
         }
 
+    def inspect(self, wid: str | None = None) -> dict[str, Any]:
+        """Return the widget inspector tree and optional selected node."""
+        from ..devtools import find_inspected_node, inspect_widget_tree
+
+        with self._lock:
+            tree = self._tree
+        inspector_tree = inspect_widget_tree(tree if tree else self.app)
+        selected = find_inspected_node(inspector_tree, wid) if wid else None
+        return {
+            "version": self._version,
+            "tree": inspector_tree,
+            "selected": selected,
+        }
+
     def _asset_tree(self, node: dict[str, Any]) -> dict[str, Any]:
         """Copy the tree and embed only bounded image files under the assets root.
 
@@ -1599,13 +1649,13 @@ class WebPreview:
             # alone left the screen readable.
             if self.host_refusal(headers) is not None:
                 return False
-            return self._origin_allowed(headers) and path in ("/", "/state", "/event")
+            return self._origin_allowed(headers) and path in ("/", "/state", "/event", "/inspect")
         if not self._origin_allowed(headers):
             return False
         supplied = (query.get("t") or [""])[0] or headers.get("X-PMB-Token", "")
         if not secrets.compare_digest(supplied, self.token):
             return False
-        return path in ("/", "/state", "/event")
+        return path in ("/", "/state", "/event", "/inspect")
 
     def host_refusal(self, headers: Any) -> str | None:
         """Why this request's ``Host`` is not this preview, or ``None``.
@@ -1757,13 +1807,18 @@ class WebPreview:
             def do_GET(self) -> None:  # required name of the http.server API
                 """Serve the page, its assets or its JSON state, depending on the path."""
                 path, query = preview._route(self.path)
-                if path not in ("/", "/state"):
+                if path not in ("/", "/state", "/inspect"):
                     self._not_found(path)
                     return
                 if not self._refuse_unless_authorised(path, query):
                     return
                 if path == "/state":
                     payload = json.dumps(preview.state()).encode("utf-8")
+                    self._reply(payload, "application/json; charset=utf-8")
+                    return
+                if path == "/inspect":
+                    wid = (query.get("wid") or [""])[0] or None
+                    payload = json.dumps(preview.inspect(wid)).encode("utf-8")
                     self._reply(payload, "application/json; charset=utf-8")
                     return
                 self._reply(preview.page().encode("utf-8"), "text/html; charset=utf-8")

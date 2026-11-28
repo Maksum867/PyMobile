@@ -371,8 +371,21 @@ final class ViewUpdates {
                 return false;
             }
             for (int i = 0; i < count; i++) {
-                if (!owner.updateNode(target.getChildAt(i), children.getJSONObject(i))) {
-                    return false;
+                View childView = target.getChildAt(i);
+                JSONObject childNode = children.getJSONObject(i);
+                if (!owner.updateNode(childView, childNode)) {
+                    if (hasFocusedInput(childView)
+                            || "Dialog".equals(childNode.optString("type", ""))) {
+                        return false;
+                    }
+                    View replacement = owner.buildChild(childNode);
+                    ViewGroup.LayoutParams lp = childView.getLayoutParams();
+                    target.removeViewAt(i);
+                    if (lp != null) {
+                        target.addView(replacement, i, lp);
+                    } else {
+                        target.addView(replacement, i);
+                    }
                 }
             }
             return true;
@@ -531,5 +544,20 @@ final class ViewUpdates {
             }
         }
         return true;
+    }
+
+    private static boolean hasFocusedInput(View view) {
+        if (view instanceof EditText) {
+            return view.hasFocus();
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (hasFocusedInput(vg.getChildAt(i))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

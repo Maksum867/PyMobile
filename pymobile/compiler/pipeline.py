@@ -35,9 +35,11 @@ from .collector import _ALWAYS_EXCLUDED_DIRS, SourceSet, collect_sources
 from .dependencies import prepare_dependencies
 from .icon import IconSet, prepare_icons
 from .manifest import build_manifest
+from .native_plugins import PreparedPlugins, prepare_native_plugins
 from .packager import ApkPackager, PackageResult
 from .runtime import ensure_runtime
 from .toolchain import find_toolchain
+from .wheels import PreparedWheels, prepare_wheels
 from .widgets import (
     CustomWidgets,
     MissingRendererError,
@@ -278,6 +280,8 @@ class BuildPipeline:
         #: The project's own widget types, found by :meth:`_check_widget_types`
         #: and checked against the packaged dex by :meth:`_verify_renderers`.
         self._custom_widgets = CustomWidgets(frozenset(), frozenset(), frozenset())
+        self._prepared_wheels: PreparedWheels | None = None
+        self._prepared_plugins: PreparedPlugins | None = None
 
     # -- helpers -----------------------------------------------------------
     def _stage(self, name: str, action: Callable[[], Any]) -> Any:
@@ -778,7 +782,10 @@ class BuildPipeline:
 
     def _manifest(self) -> str:
         """Render AndroidManifest.xml."""
-        return build_manifest(self.config)
+        return build_manifest(
+            self.config,
+            plugin_manifest=(self._prepared_plugins.manifest if self._prepared_plugins else None),
+        )
 
     def _package(
         self,
@@ -802,13 +809,33 @@ class BuildPipeline:
             f"entrypoint_type={'pyc' if f'{entrypoint}c' in packaged else 'py'}\n"
             f"optimize={int(self.config.optimize)}\n"
         )
+        extra: dict[str, bytes] = {"assets/pymobile.properties": metadata.encode("utf-8")}
+        if self._prepared_wheels is not None:
+            for name, path in self._prepared_wheels.assets.items():
+                if name.startswith("assets/app/"):
+                    entries.append((name[len("assets/app/") :], path))
+                else:
+                    extra[name] = path.read_bytes()
+            extra.update(self._prepared_wheels.extra_assets)
+            for abi, libs in self._prepared_wheels.native_libs.items():
+                for lib_name, lib_path in libs.items():
+                    extra[f"lib/{abi}/{lib_name}"] = lib_path.read_bytes()
+        if self._prepared_plugins is not None:
+            for name, path in self._prepared_plugins.assets.items():
+                if name.startswith("assets/app/"):
+                    entries.append((name[len("assets/app/") :], path))
+                else:
+                    extra[name] = path.read_bytes()
+            for abi, libs in self._prepared_plugins.native_libs.items():
+                for lib_name, lib_path in libs.items():
+                    extra[f"lib/{abi}/{lib_name}"] = lib_path.read_bytes()
         packager = ApkPackager(compress=True)
         return packager.build(
             output,
             manifest=manifest,
             sources=entries,
             resources=resources,
-            extra={"assets/pymobile.properties": metadata.encode("utf-8")},
+            extra=extra,
         )
 
     # -- entry point -------------------------------------------------------
@@ -898,6 +925,20 @@ class BuildPipeline:
 
         with tempfile.TemporaryDirectory(prefix="pymobile-build-") as temporary:
             workdir = Path(temporary)
+            self._prepared_wheels = (
+                self._stage("wheels", lambda: prepare_wheels(self.config, workdir))
+                if self.config.wheels
+                else None
+            )
+            if self._prepared_wheels is not None:
+                self.warnings.extend(self._prepared_wheels.warnings)
+            self._prepared_plugins = (
+                self._stage("plugins", lambda: prepare_native_plugins(self.config, workdir))
+                if self.config.native_plugins
+                else None
+            )
+            if self._prepared_plugins is not None:
+                self.warnings.extend(self._prepared_plugins.warnings)
             entries = self._stage("compile", lambda: self._compile_sources(sources, workdir))
             entries.extend(dependencies)
             icons: IconSet = self._stage("icons", lambda: self._icons(workdir))
@@ -983,9 +1024,15 @@ class BuildPipeline:
         # source is compiled automatically and never falls back to a stale dex.
         project_java = self.config.root / "java"
         has_project_java = project_java.is_dir() and any(project_java.rglob("*.java"))
+        has_plugin_java = bool(
+            self._prepared_plugins
+            and (self._prepared_plugins.java_files or self._prepared_plugins.jars)
+        )
         toolchain.verify(
             require_ndk=False,
-            require_javac=has_project_java or os.environ.get("PYMOBILE_BUILD_JAVA") != "0",
+            require_javac=(
+                has_project_java or has_plugin_java or os.environ.get("PYMOBILE_BUILD_JAVA") != "0"
+            ),
         )
 
         primary_abi = self.config.abis[0]
@@ -1003,6 +1050,10 @@ class BuildPipeline:
             abi=primary_abi,
             debuggable=self.debug,
         )
+        if self._prepared_wheels is not None:
+            backend.set_prepared_wheels(self._prepared_wheels)
+        if self._prepared_plugins is not None:
+            backend.set_prepared_plugins(self._prepared_plugins)
 
         # What the launcher has to run: recorded in assets/pymobile.properties
         # and, for the prebuilt launcher, in a main.py bootstrap as well.
@@ -1068,6 +1119,12 @@ class BuildPipeline:
             target.mkdir(parents=True, exist_ok=True)
             for library in directory.glob("*.so"):
                 shutil.copyfile(library, target / library.name)
+            if self._prepared_wheels is not None:
+                for lib_name, lib_path in self._prepared_wheels.native_libs.get(abi, {}).items():
+                    shutil.copyfile(lib_path, target / lib_name)
+            if self._prepared_plugins is not None:
+                for lib_name, lib_path in self._prepared_plugins.native_libs.get(abi, {}).items():
+                    shutil.copyfile(lib_path, target / lib_name)
         if len(self.config.abis) > 1:
             self.warnings.append(
                 "APK carries " + ", ".join(self.config.abis) + "; one file for every device, "
@@ -1311,6 +1368,17 @@ class BuildPipeline:
         project_java = self.config.root / "java"
         if project_java.is_dir():
             paths.extend(path for path in project_java.rglob("*.java") if path.is_file())
+        wheels_dir = self.config.root / "wheels"
+        if wheels_dir.is_dir():
+            paths.extend(path for path in wheels_dir.rglob("*.whl") if path.is_file())
+        for plugin_entry in self.config.native_plugins:
+            plugin_path = Path(plugin_entry)
+            if not plugin_path.is_absolute():
+                plugin_path = self.config.root / plugin_path
+            if plugin_path.is_file():
+                paths.append(plugin_path)
+            elif plugin_path.is_dir():
+                paths.extend(path for path in plugin_path.rglob("*") if path.is_file())
         icon = self.config.icon_path
         if icon is not None and icon.exists():
             paths.append(icon)

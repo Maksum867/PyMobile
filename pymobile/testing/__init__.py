@@ -20,19 +20,33 @@ from __future__ import annotations
 from ..core.bridge import StubBridge
 from ..core.driver import Driver, Step, find_screen_class, parse_steps, screen_classes
 from ..core.ui.preview import assert_snapshot, render_ascii, snapshot_path
+from .integration import (
+    AdbDeviceTarget,
+    IntegrationDriver,
+    IntegrationResult,
+    RendererGoldenTester,
+    WidgetMatch,
+    assert_renderer_golden,
+)
 from .png_snapshots import PngSnapshotChecker, assert_png_snapshot, png_snapshot_path
 from .session import Session, app_session
 from .snapshots import SnapshotChecker
 
 __all__ = [
+    "AdbDeviceTarget",
     "Driver",
+    "IntegrationDriver",
+    "IntegrationResult",
     "PngSnapshotChecker",
+    "RendererGoldenTester",
     "Session",
     "SnapshotChecker",
     "Step",
     "StubBridge",
+    "WidgetMatch",
     "app_session",
     "assert_png_snapshot",
+    "assert_renderer_golden",
     "assert_snapshot",
     "find_screen_class",
     "parse_steps",

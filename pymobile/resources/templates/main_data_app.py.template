@@ -1,0 +1,97 @@
+"""{{name}} — built with PyMobile (Data Analytics template)."""
+
+from __future__ import annotations
+
+from pymobile import (
+    App,
+    BarChart,
+    Button,
+    Card,
+    Color,
+    Column,
+    DataTable,
+    EdgeInsets,
+    Label,
+    Row,
+    Screen,
+    SearchBar,
+    Style,
+    Widget,
+)
+
+_DATASET: list[tuple[str, str, float]] = [
+    ("Storage", "Core", 42.0),
+    ("Networking", "Core", 68.5),
+    ("Charts", "UI", 54.0),
+    ("Sensors", "Device", 31.5),
+    ("Sync", "Data", 79.0),
+]
+
+
+class AnalyticsScreen(Screen):
+    """Data-driven dashboard with search filtering, chart, table, and JSON export."""
+
+    title = "{{name}} · Data"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.query = ""
+
+    def _filtered(self) -> list[tuple[str, str, float]]:
+        q = self.query.strip().lower()
+        if not q:
+            return list(_DATASET)
+        return [
+            row
+            for row in _DATASET
+            if q in row[0].lower() or q in row[1].lower()
+        ]
+
+    def build(self) -> Widget:
+        rows = self._filtered()
+        total = sum(r[2] for r in rows)
+        avg = (total / len(rows)) if rows else 0.0
+        labels = [r[0] for r in rows] or ["None"]
+        values = [r[2] for r in rows] or [0.0]
+
+        return Column(
+            Label("Metrics Dashboard", style=Style(font_size=22, bold=True, color=Color.PRIMARY)),
+            SearchBar(
+                value=self.query,
+                placeholder="Filter by metric or group...",
+                on_change=self.on_search,
+            ),
+            Row(
+                Card(Label(f"Rows: {len(rows)}"), Label(f"Total: {total:.1f}")),
+                Card(Label(f"Average: {avg:.1f}"), Button("Export JSON", on_press=self.on_export)),
+                spacing=10,
+            ),
+            BarChart(data=values, labels=labels, title="Score by Module"),
+            DataTable(
+                headers=["Metric", "Group", "Score"],
+                rows=[[name, group, f"{val:.1f}"] for name, group, val in rows],
+            ),
+            spacing=12,
+            style=Style(padding=EdgeInsets.all(20)),
+        )
+
+    def on_search(self, text: str) -> None:
+        self.query = text
+        self.refresh()
+
+    def on_export(self) -> None:
+        rows = self._filtered()
+        self.app.storage.set(
+            "last_export",
+            [{"metric": n, "group": g, "score": v} for n, g, v in rows],
+        )
+        self.app.snackbar(f"Exported {len(rows)} row(s) to storage")
+
+
+def main() -> None:
+    """Application entry point."""
+    App("{{name}}").run(AnalyticsScreen())
+
+
+if __name__ == "__main__":
+    main()

@@ -34,6 +34,9 @@ TEMPLATE_DESCRIPTIONS: dict[str, str] = {
     "basic": "a counter with a button and a notification",
     "list": "a list you can add rows to and delete them from",
     "form": "a text field with validation and a save button",
+    "crud-auth-sync": "authenticated CRUD task list with remote sync",
+    "offline-first": "local-first notes with outbox queue and connectivity sync",
+    "data-app": "analytics dashboard with search, BarChart, DataTable, and export",
 }
 
 #: ``pymobile init --template`` choice -> the ``main.py`` template it uses.
@@ -42,6 +45,9 @@ TEMPLATES: dict[str, str] = {
     "basic": "main.py.template",
     "list": "main_list.py.template",
     "form": "main_form.py.template",
+    "crud-auth-sync": "main_crud_auth_sync.py.template",
+    "offline-first": "main_offline_first.py.template",
+    "data-app": "main_data_app.py.template",
 }
 
 

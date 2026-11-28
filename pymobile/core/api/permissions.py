@@ -37,6 +37,23 @@ class Permission(str, Enum):
     RECORD_AUDIO = "android.permission.RECORD_AUDIO"
     ACCESS_FINE_LOCATION = "android.permission.ACCESS_FINE_LOCATION"
     ACCESS_COARSE_LOCATION = "android.permission.ACCESS_COARSE_LOCATION"
+    ACCESS_BACKGROUND_LOCATION = "android.permission.ACCESS_BACKGROUND_LOCATION"
+    USE_BIOMETRIC = "android.permission.USE_BIOMETRIC"
+    FOREGROUND_SERVICE = "android.permission.FOREGROUND_SERVICE"
+    FOREGROUND_SERVICE_DATA_SYNC = "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+    FOREGROUND_SERVICE_LOCATION = "android.permission.FOREGROUND_SERVICE_LOCATION"
+    FOREGROUND_SERVICE_MEDIA_PLAYBACK = "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+    FOREGROUND_SERVICE_CAMERA = "android.permission.FOREGROUND_SERVICE_CAMERA"
+    FOREGROUND_SERVICE_MICROPHONE = "android.permission.FOREGROUND_SERVICE_MICROPHONE"
+    FOREGROUND_SERVICE_CONNECTED_DEVICE = "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"
+    NFC = "android.permission.NFC"
+    READ_CONTACTS = "android.permission.READ_CONTACTS"
+    WRITE_CONTACTS = "android.permission.WRITE_CONTACTS"
+    READ_CALENDAR = "android.permission.READ_CALENDAR"
+    WRITE_CALENDAR = "android.permission.WRITE_CALENDAR"
+    BODY_SENSORS = "android.permission.BODY_SENSORS"
+    ACTIVITY_RECOGNITION = "android.permission.ACTIVITY_RECOGNITION"
+    ACCESS_WIFI_STATE = "android.permission.ACCESS_WIFI_STATE"
     BLUETOOTH = "android.permission.BLUETOOTH"
     BLUETOOTH_ADMIN = "android.permission.BLUETOOTH_ADMIN"
     BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN"
@@ -67,11 +84,18 @@ _RUNTIME_PERMISSIONS = frozenset(
         Permission.RECORD_AUDIO,
         Permission.ACCESS_FINE_LOCATION,
         Permission.ACCESS_COARSE_LOCATION,
+        Permission.ACCESS_BACKGROUND_LOCATION,
         Permission.BLUETOOTH_SCAN,
         Permission.BLUETOOTH_CONNECT,
         Permission.READ_EXTERNAL_STORAGE,
         Permission.WRITE_EXTERNAL_STORAGE,
         Permission.READ_MEDIA_IMAGES,
+        Permission.READ_CONTACTS,
+        Permission.WRITE_CONTACTS,
+        Permission.READ_CALENDAR,
+        Permission.WRITE_CALENDAR,
+        Permission.BODY_SENSORS,
+        Permission.ACTIVITY_RECOGNITION,
     }
 )
 

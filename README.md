@@ -20,7 +20,7 @@ Write a declarative UI, run one command, install the APK on your phone.
 
 > ### ⚠️ Alpha software — known bugs, actively being fixed
 >
-> PyMobile is at **0.15.x** and is still in alpha. It builds and signs real,
+> PyMobile is at **0.16.x** and is still in alpha. It builds and signs real,
 > installable APKs today, but the API can change between minor releases and
 > there are known bugs. I am actively working on them: fixes ship in
 > every release — see the
@@ -30,7 +30,7 @@ Write a declarative UI, run one command, install the APK on your phone.
 > open.
 >
 > Good fit for personal apps, internal tools, prototypes and learning. If you
-> depend on it, pin an exact version (`pymobile-framework==0.15.1`) and read the
+> depend on it, pin an exact version (`pymobile-framework==0.16.0`) and read the
 > changelog before upgrading. What may change, and how much notice you get, is
 > written down in the
 > [versioning and deprecation policy](#versioning-and-deprecation-policy). Bug
@@ -145,6 +145,14 @@ the JDK for you.
 | **Optional app dependencies** | Pure-Python PyPI wheels can be declared and bundled into the APK; the framework itself needs only the standard library on device. |
 
 Verified on a physical device running Android 14.
+
+### What is new in 0.16.0
+
+- **Queries & data:** top-level `Q` expression export (`from pymobile import Q`) for `ModelStore` queries, plus three new starter templates (`crud-auth-sync`, `offline-first`, `data-app`).
+- **Native wheels & plugins:** `pymobile wheels` with Android compatibility and 16 KB ELF `PT_LOAD` alignment checks, plus `pymobile plugin` and the `ServiceRpc` JNI bridge for calling custom Java services without `pyjnius`.
+- **Device & system APIs:** expanded mobile APIs (`DEVICE_API_CATALOG`) covering Camera, Location, Biometrics, Push Notifications, Foreground Service, BLE scanning, NFC, Maps, IAP, Deep Links, Contacts, Sensors, Connectivity, Device Info, and Calendar.
+- **Observability, dev tools & testing:** Sentry-compatible `CrashReporter` and `AnrWatchdog`, on-device `HotReloadServer`/`HotReloadClient` (`pymobile hot-reload`), interactive widget inspector (`pymobile inspect`), integration/golden testing utilities, and a verified registry of 114 packages (`pymobile registry`).
+- **Minimal experimental iOS support (do not rely on it):** a tiny, early-stage experimental SwiftUI/CPython iOS backend (`pymobile build --platform ios`) now exists in the codebase, but it covers such a negligible fraction of PyMobile's Android functionality that you should **not** rely on it for real apps at all.
 
 ---
 
@@ -3602,7 +3610,7 @@ close the window.
 from pymobile import get_diagnostics
 
 info = get_diagnostics()
-# {"framework_version": "0.15.1", "platform": "android",
+# {"framework_version": "0.16.0", "platform": "android",
 #  "python": "3.14.0", "log_level": "debug", "handlers": [...]}
 ```
 
@@ -4016,7 +4024,7 @@ end the session.
 
 | Command | Description |
 | --- | --- |
-| `pymobile init [dir]` | create a project (`-n` name, `-p` package, `-t basic\|list\|form`, `-f` force, `--list-templates`) |
+| `pymobile init [dir]` | create a project (`-n` name, `-p` package, `-t basic\|list\|form\|crud-auth-sync\|offline-first\|data-app`, `-f` force, `--list-templates`) |
 | `pymobile check` | check `main.py` and `pymobile.toml` before a build; prints `file:line` for each problem |
 | `pymobile schema` | print the JSON Schema for `pymobile.toml` (`-o PATH` writes it to a file) |
 | `pymobile completion bash\|powershell` | print a tab-completion script for your shell |
@@ -4032,6 +4040,11 @@ end the session.
 | `pymobile check-ui` | static accessibility/layout/contrast audit (`--width`, `--min-touch-target`, `--theme`, `--strict`, `--json`) |
 | `pymobile widget add TYPE` | scaffold a project-local Python widget and auto-compiled Java renderer (`-p title -p value:int`); `--python` writes a Python-only widget that draws with `Canvas` |
 | `pymobile widget-java TYPE` | print the shared `ViewBuilder.java` branch guide (`-p title -p value:int`, `--out FILE`; framework contributors) |
+| `pymobile wheels` | inspect, validate, and bundle native Android wheels with 16 KB ELF alignment checks |
+| `pymobile plugin` | scaffold, list, and validate native Android plugins (`add`, `list`, `check`) |
+| `pymobile registry` | inspect and smoke-test the verified package registry (`list`, `check`, `smoke`) |
+| `pymobile hot-reload` | stream live Python edits to a running app on device |
+| `pymobile inspect` | inspect the live widget tree of a running app |
 | `pymobile info` | show the resolved configuration (`--json`) |
 | `pymobile doctor` | check environment and project health |
 | `pymobile clean` | remove build artifacts |
@@ -4046,7 +4059,7 @@ and after the sub-command.
 
 ### Starter templates
 
-`pymobile init` offers three starter apps. Pick one with `-t`, or choose
+`pymobile init` offers six starter apps. Pick one with `-t`, or choose
 interactively when you run `init` in a terminal:
 
 ```bash
@@ -4059,6 +4072,9 @@ pymobile init myapp --list-templates # print the choices and exit
 | `basic` (default) | a counter with a button, and a button that shows a notification |
 | `list` | a `List` you add rows to and delete them from |
 | `form` | a `TextInput` and a save button |
+| `crud-auth-sync` | authenticated CRUD flow with background sync |
+| `offline-first` | local-first persistence with connectivity-aware sync |
+| `data-app` | tabular/analytics views backed by typed `ModelStore` queries |
 
 Without a terminal (CI, scripts) `init` never prompts; it uses `basic` unless
 you pass `-t`.
@@ -4210,9 +4226,10 @@ renderers (the Android `ViewBuilder` facade and its collaborators, `web.py`,
 
 ## Limitations
 
-- **Two ABIs: arm64-v8a (phones) and x86_64 (the emulator)**, one per APK —
-  `pymobile build --native --abi x86_64`. 32-bit devices are not supported,
-  and there is no iOS backend.
+- **Two Android ABIs: arm64-v8a (phones) and x86_64 (the emulator)**, one per APK —
+  `pymobile build --native --abi x86_64`. 32-bit Android devices are not supported.
+  While a minimal, experimental iOS backend (`--platform ios`) now exists, it is
+  only a tiny fraction of what Android supports and must not be relied on.
 - **APK size is about 16 MB** (11.4 MB with `--minimal-stdlib --no-ssl`),
   dominated by the interpreter and standard library.
 - **Android 7.0 (API 24) minimum.** The python.org build of CPython 3.14
@@ -4229,9 +4246,9 @@ renderers (the Android `ViewBuilder` facade and its collaborators, `web.py`,
 - Desktop startup validation is not Android execution. Android-only startup can
   need a guard or an explicit, warned bypass; successful validation and APK
   signing do not replace installing and exercising the app on Android.
-- **Bluetooth:** the framework declares the Bluetooth permissions and provides
-  widgets for Bluetooth data, but it does not scan for or connect to devices
-  yet. The Bluetooth widgets draw the values your app passes in.
+- **Bluetooth:** `BleManager` (`pymobile.core.api.ble`) now supports timed BLE
+  scanning (`start_scan(..., timeout_ms=...)`) on Android via `BleService`, but
+  full GATT characteristic workflows and device-specific profiles remain minimal.
 - Translation catalogues are flat: `"stats.balance"` is one key. Nested JSON sections
   are expanded into such keys automatically; `flatten=False` turns that off (see
   [Languages](#languages)).

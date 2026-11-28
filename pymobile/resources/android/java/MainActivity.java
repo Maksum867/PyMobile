@@ -13,6 +13,8 @@ import android.os.Looper;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -202,6 +204,16 @@ public class MainActivity extends Activity {
                         return;
                     }
 
+                    EditText focusedInput = !screenChanged && existing != null
+                            ? findFocusedEditText(existing)
+                            : null;
+                    Object focusedTag = focusedInput != null ? focusedInput.getTag() : null;
+                    int focusedOrdinal = focusedInput != null
+                            ? indexOfEditText(existing, focusedInput)
+                            : -1;
+                    int selStart = focusedInput != null ? focusedInput.getSelectionStart() : -1;
+                    int selEnd = focusedInput != null ? focusedInput.getSelectionEnd() : -1;
+
                     View view = builder.build(root);
                     // Cancel any earlier transition and discard its outgoing
                     // screen. The latest complete tree always wins.
@@ -229,6 +241,9 @@ public class MainActivity extends Activity {
                             container.removeView(existing);
                         }
                         container.addView(view, 0, matchParent);
+                        if (focusedInput != null) {
+                            restoreEditTextFocus(view, focusedTag, focusedOrdinal, selStart, selEnd);
+                        }
                     }
                     builder.syncSnackbar(container, root.optJSONObject("snackbar"));
                 } catch (Exception error) {
@@ -664,5 +679,125 @@ public class MainActivity extends Activity {
         if (!isChangingConfigurations()) {
             PythonRuntime.stopForRecreate();
         }
+    }
+
+    private static EditText findFocusedEditText(View root) {
+        if (root instanceof EditText && root.hasFocus()) {
+            return (EditText) root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                EditText found = findFocusedEditText(vg.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int indexOfEditText(View root, EditText target) {
+        int[] counter = new int[]{0};
+        return indexOfEditTextWalk(root, target, counter);
+    }
+
+    private static int indexOfEditTextWalk(View node, EditText target, int[] counter) {
+        if (node == target) {
+            return counter[0];
+        }
+        if (node instanceof EditText) {
+            counter[0]++;
+            return -1;
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                int idx = indexOfEditTextWalk(vg.getChildAt(i), target, counter);
+                if (idx >= 0) {
+                    return idx;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static EditText findEditTextByTag(View node, Object tag) {
+        if (tag == null) {
+            return null;
+        }
+        if (node instanceof EditText && tag.equals(node.getTag())) {
+            return (EditText) node;
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                EditText found = findEditTextByTag(vg.getChildAt(i), tag);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static EditText findEditTextByOrdinal(View node, int targetOrdinal) {
+        if (targetOrdinal < 0) {
+            return null;
+        }
+        int[] counter = new int[]{0};
+        return findEditTextByOrdinalWalk(node, targetOrdinal, counter);
+    }
+
+    private static EditText findEditTextByOrdinalWalk(
+            View node, int targetOrdinal, int[] counter) {
+        if (node instanceof EditText) {
+            if (counter[0] == targetOrdinal) {
+                return (EditText) node;
+            }
+            counter[0]++;
+            return null;
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                EditText found = findEditTextByOrdinalWalk(
+                        vg.getChildAt(i), targetOrdinal, counter);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void restoreEditTextFocus(
+            View root, Object tag, int ordinal, final int selStart, final int selEnd) {
+        EditText target = findEditTextByTag(root, tag);
+        if (target == null) {
+            target = findEditTextByOrdinal(root, ordinal);
+        }
+        if (target == null) {
+            return;
+        }
+        final EditText input = target;
+        input.requestFocus();
+        int len = input.getText() == null ? 0 : input.getText().length();
+        int s = selStart < 0 ? len : Math.max(0, Math.min(selStart, len));
+        int e = selEnd < 0 ? s : Math.max(s, Math.min(selEnd, len));
+        input.setSelection(s, e);
+        input.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!input.hasFocus()) {
+                    input.requestFocus();
+                }
+                InputMethodManager imm =
+                        (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+                }
+            }
+        });
     }
 }
