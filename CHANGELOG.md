@@ -34,8 +34,7 @@ the project uses [semantic versioning](https://semver.org/).
   and `pymobile registry {list,check,smoke}` with on-device ADB smoke test generation.
 - **Starter app templates:** `crud-auth-sync`, `offline-first`, and `data-app`
   added to `pymobile init --template`.
-- **Governance & LTS policy:** `MAINTAINERS.md`, `docs/LTS.md`, and updated
-  `.github/FUNDING.yml`.
+- **LTS policy:** `docs/LTS.md` and updated `.github/FUNDING.yml`.
 
 ### Fixed
 
