@@ -13,8 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from pymobile import ModelStore, Storage
-from pymobile.core.api.typed_storage import Q
+from pymobile import ModelStore, Q, Storage
 from pymobile.errors import ModelStoreError
 
 
@@ -97,6 +96,16 @@ class TestWriting:
 
 
 class TestQueries:
+    def test_q_is_publicly_exported(self) -> None:
+        import pymobile
+        import pymobile.core.api as api
+        from pymobile.core.api.typed_storage import Q as TypedStorageQ
+
+        assert pymobile.Q is TypedStorageQ
+        assert api.Q is TypedStorageQ
+        assert "Q" in pymobile.__all__
+        assert "Q" in api.__all__
+
     def test_a_mapping_matches_every_field(self, store: ModelStore[Task]) -> None:
         _seed(store)
         assert [task.id for task in store.find({"done": True})] == ["a"]

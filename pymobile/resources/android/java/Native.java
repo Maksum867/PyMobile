@@ -38,6 +38,10 @@ public final class Native {
             dispatchEvent("", "__wake__", "");
             return;
         }
+        if (json != null && json.startsWith(ServiceRpc.PREFIX)) {
+            ServiceRpc.handle(json);
+            return;
+        }
         MainActivity activity = MainActivity.current();
         if (activity != null) {
             activity.renderTree(json);

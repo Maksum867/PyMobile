@@ -290,6 +290,298 @@ class Bridge(ABC):
         webbrowser.open(url)
         return True
 
+    # -- native plugins ----------------------------------------------------
+    def call_native_plugin(
+        self,
+        plugin: str,
+        java_class: str,
+        method: str,
+        args: tuple[Any, ...] = (),
+    ) -> Any:
+        """Invoke a native plugin's Java entry point; ``None`` when unsupported."""
+        return None
+
+    # -- push notifications (FCM) ------------------------------------------
+    def push_get_token(self) -> str:
+        """Return the current FCM registration token, or empty string."""
+        return ""
+
+    def push_delete_token(self) -> bool:
+        """Delete the active FCM registration token."""
+        return False
+
+    def push_subscribe(self, topic: str) -> bool:
+        """Subscribe the device to an FCM topic."""
+        return False
+
+    def push_unsubscribe(self, topic: str) -> bool:
+        """Unsubscribe the device from an FCM topic."""
+        return False
+
+    # -- camera ------------------------------------------------------------
+    def camera_available(self) -> bool:
+        """Whether camera hardware is present on this device."""
+        return False
+
+    def capture_photo(
+        self,
+        *,
+        facing: str = "back",
+        flash: str = "auto",
+        quality: int = 90,
+        save_to: str = "",
+    ) -> dict[str, Any] | None:
+        """Capture a photo via the device camera; ``None`` on cancel/unsupported."""
+        return None
+
+    def capture_video(
+        self,
+        *,
+        facing: str = "back",
+        max_duration_s: int = 0,
+        quality: str = "high",
+    ) -> dict[str, Any] | None:
+        """Record a video via the device camera; ``None`` on cancel/unsupported."""
+        return None
+
+    # -- geolocation -------------------------------------------------------
+    def location_enabled(self) -> bool:
+        """Whether device location providers are currently enabled."""
+        return False
+
+    def get_location(
+        self,
+        *,
+        accuracy: str = "high",
+        timeout_s: float = 15.0,
+    ) -> dict[str, Any] | None:
+        """Acquire a single location fix, or ``None`` if unavailable."""
+        return None
+
+    def start_location_updates(
+        self,
+        *,
+        accuracy: str = "balanced",
+        min_interval_ms: int = 5000,
+        min_distance_m: float = 10.0,
+    ) -> bool:
+        """Start streaming location updates."""
+        return False
+
+    def stop_location_updates(self) -> bool:
+        """Stop streaming location updates."""
+        return False
+
+    # -- biometrics --------------------------------------------------------
+    def biometric_status(self) -> str:
+        """Return biometric availability (available, no_hardware, not_enrolled, unavailable)."""
+        return "unavailable"
+
+    def authenticate_biometric(
+        self,
+        reason: str,
+        *,
+        title: str = "Authenticate",
+        subtitle: str = "",
+        negative_button: str = "Cancel",
+        allow_device_credential: bool = True,
+    ) -> dict[str, Any]:
+        """Prompt the user for biometric authentication."""
+        return {
+            "authenticated": False,
+            "error_code": "unavailable",
+            "error_message": f"{self.name} bridge does not support biometric authentication",
+            "method": "",
+        }
+
+    # -- foreground service ------------------------------------------------
+    def start_foreground_service(
+        self,
+        *,
+        title: str,
+        body: str = "",
+        service_type: str = "dataSync",
+        notification_id: int = 9001,
+        channel_id: str = "pymobile.foreground",
+        channel_name: str = "Background Service",
+        icon: str | None = None,
+    ) -> bool:
+        """Start an Android foreground service with an ongoing notification."""
+        return False
+
+    def update_foreground_service(self, *, title: str, body: str = "") -> bool:
+        """Update the running foreground service notification."""
+        return False
+
+    def stop_foreground_service(self) -> bool:
+        """Stop the running foreground service."""
+        return False
+
+    # -- BLE ---------------------------------------------------------------
+    def ble_available(self) -> bool:
+        """Whether Bluetooth Low Energy hardware is enabled."""
+        return False
+
+    def ble_start_scan(self, *, service_uuids: list[str] | None = None) -> list[dict[str, Any]]:
+        """Start BLE discovery and return any immediately available devices."""
+        return []
+
+    def ble_stop_scan(self) -> bool:
+        """Stop BLE discovery."""
+        return False
+
+    def ble_connect(self, address: str) -> bool:
+        """Connect to a BLE peripheral."""
+        return False
+
+    def ble_disconnect(self, address: str) -> bool:
+        """Disconnect from a BLE peripheral."""
+        return False
+
+    def ble_read(self, address: str, service_uuid: str, char_uuid: str) -> bytes:
+        """Read bytes from a GATT characteristic."""
+        return b""
+
+    def ble_write(
+        self,
+        address: str,
+        service_uuid: str,
+        char_uuid: str,
+        data: bytes,
+        *,
+        with_response: bool = True,
+    ) -> bool:
+        """Write bytes to a GATT characteristic."""
+        return False
+
+    # -- NFC ---------------------------------------------------------------
+    def nfc_available(self) -> bool:
+        """Whether NFC hardware is enabled."""
+        return False
+
+    def nfc_read_tag(self, *, timeout_s: float = 10.0) -> dict[str, Any] | None:
+        """Read an NDEF NFC tag."""
+        return None
+
+    def nfc_write_text(self, text: str, *, language: str = "en") -> bool:
+        """Write a plain text NDEF record to an NFC tag."""
+        return False
+
+    # -- Maps --------------------------------------------------------------
+    def maps_open_location(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        label: str = "",
+        zoom: int = 15,
+    ) -> bool:
+        """Open native maps centered on a coordinate."""
+        return False
+
+    def maps_open_directions(
+        self,
+        dest_lat: float,
+        dest_lng: float,
+        *,
+        origin_lat: float | None = None,
+        origin_lng: float | None = None,
+        mode: str = "driving",
+    ) -> bool:
+        """Open native turn-by-turn directions."""
+        return False
+
+    def maps_geocode(self, address: str) -> dict[str, float] | None:
+        """Convert an address string to latitude/longitude."""
+        return None
+
+    def maps_reverse_geocode(self, latitude: float, longitude: float) -> str:
+        """Convert coordinates to an address string."""
+        return ""
+
+    # -- In-App Purchases --------------------------------------------------
+    def iap_available(self) -> bool:
+        """Whether in-app billing is available."""
+        return False
+
+    def iap_query_products(
+        self, product_ids: list[str], *, product_type: str = "inapp"
+    ) -> list[dict[str, Any]]:
+        """Query product listings from the platform billing service."""
+        return []
+
+    def iap_purchase(
+        self, product_id: str, *, product_type: str = "inapp"
+    ) -> dict[str, Any] | None:
+        """Purchase a product via the platform billing UI."""
+        return None
+
+    def iap_acknowledge(self, purchase_token: str) -> bool:
+        """Acknowledge a completed purchase."""
+        return False
+
+    def iap_consume(self, purchase_token: str) -> bool:
+        """Consume a consumable purchase."""
+        return False
+
+    def iap_restore_purchases(self) -> list[dict[str, Any]]:
+        """Restore active purchases from the store."""
+        return []
+
+    # -- Deep links --------------------------------------------------------
+    def initial_deep_link(self) -> str | None:
+        """Return the deep link URI that launched the app, if any."""
+        return None
+
+    # -- Contacts ----------------------------------------------------------
+    def contacts_list(self, *, query: str = "", limit: int = 100) -> list[dict[str, Any]]:
+        """Return device contacts matching ``query``."""
+        return []
+
+    # -- Sensors -----------------------------------------------------------
+    def sensor_read(self, sensor_type: str) -> dict[str, Any] | None:
+        """Read a single sample from a device hardware sensor."""
+        return None
+
+    def sensor_start(self, sensor_type: str, *, sampling_ms: int = 50) -> bool:
+        """Start streaming updates for a device sensor."""
+        return False
+
+    def sensor_stop(self, sensor_type: str) -> bool:
+        """Stop streaming updates for a device sensor."""
+        return False
+
+    # -- Connectivity & Device Info & Calendar -----------------------------
+    def network_status(self) -> dict[str, Any]:
+        """Return current network connectivity state."""
+        return {"connected": False, "connection_type": "none", "metered": False}
+
+    def device_info(self) -> dict[str, Any]:
+        """Return hardware and OS version details."""
+        return {"platform": self.name}
+
+    def battery_info(self) -> dict[str, Any]:
+        """Return battery charge level and charging state."""
+        return {"level": 100, "charging": False, "power_save_mode": False}
+
+    def calendar_list_events(
+        self, *, start_ts: float = 0.0, end_ts: float = 0.0
+    ) -> list[dict[str, Any]]:
+        """Return device calendar events."""
+        return []
+
+    def calendar_create_event(
+        self,
+        *,
+        title: str,
+        start_ts: float,
+        end_ts: float,
+        description: str = "",
+        location: str = "",
+    ) -> str:
+        """Create a device calendar event and return its id."""
+        return ""
+
 
 #: Schemes a link from app data may open. ``tel:`` and ``sms:`` dial or compose;
 #: everything else (``file:``, ``intent:``, ``javascript:``, custom schemes) is

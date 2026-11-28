@@ -20,16 +20,21 @@ Example::
 
 from __future__ import annotations
 
+import ctypes
+import os
 import weakref
-from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
+from ..errors import PyMobileError
 from ..log import get_logger
+from .wheel_loader import find_native_lib_dir
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .app import App
 
-__all__ = ["Plugin", "PluginRegistry", "plugins"]
+__all__ = ["NativePlugin", "Plugin", "PluginRegistry", "plugins"]
 
 _log = get_logger("plugins")
 
@@ -59,6 +64,93 @@ class Plugin:
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<{type(self).__name__} {self.name!r}>"
+
+
+class NativePlugin(Plugin):
+    """Python wrapper base class for a native Android plugin (``.aar`` / ``.so`` / Java).
+
+    Subclasses typically declare ``name``, ``java_class``, ``native_library``,
+    and ``permissions``, and expose high-level Python methods backed by
+    :meth:`call_java` or :meth:`load_native_library`.
+    """
+
+    version: str = "0.1.0"
+    java_class: str = ""
+    native_library: str = ""
+    permissions: tuple[str, ...] = ()
+
+    def __init__(self) -> None:
+        self._app_ref: weakref.ref[App] | None = None
+
+    def activate(self, app: App) -> None:
+        self._app_ref = weakref.ref(app)
+
+    def _resolve_app(self, app: App | None = None) -> App | None:
+        if app is not None:
+            return app
+        return self._app_ref() if self._app_ref is not None else None
+
+    def call_java(self, method: str, *args: Any, app: App | None = None) -> Any:
+        """Invoke a static method on :attr:`java_class` through the active bridge."""
+        if not self.java_class:
+            raise PyMobileError(
+                f"NativePlugin {self.name or type(self).__name__!r} has no java_class configured"
+            )
+        target_app = self._resolve_app(app)
+        if target_app is None:
+            raise PyMobileError(
+                f"NativePlugin {self.name or type(self).__name__!r} is not attached to an App",
+                hint="Register and activate the plugin with an App, or pass app=... explicitly.",
+            )
+        return target_app.bridge.call_native_plugin(
+            self.name or type(self).__name__,
+            self.java_class,
+            method,
+            args,
+        )
+
+    def ensure_permissions(self, app: App | None = None) -> dict[str, bool]:
+        """Request all Android permissions declared by this plugin."""
+        if not self.permissions:
+            return {}
+        target_app = self._resolve_app(app)
+        if target_app is None:
+            raise PyMobileError(
+                f"NativePlugin {self.name or type(self).__name__!r} is not attached to an App"
+            )
+        return target_app.permissions.request(*self.permissions)
+
+    def load_native_library(self, *, search_dirs: Sequence[Path] = ()) -> ctypes.CDLL:
+        """Load the plugin's shared library (``lib<native_library>.so``) via :mod:`ctypes`."""
+        if not self.native_library:
+            label = self.name or type(self).__name__
+            raise PyMobileError(f"NativePlugin {label!r} has no native_library configured")
+        lib_filename = (
+            self.native_library
+            if self.native_library.endswith(".so")
+            else (
+                self.native_library
+                if self.native_library.startswith("lib")
+                else f"lib{self.native_library}.so"
+            )
+        )
+        candidates: list[Path] = [Path(d) for d in search_dirs]
+        native_dir = find_native_lib_dir()
+        if native_dir is not None:
+            candidates.append(native_dir)
+        env_app = os.environ.get("ANDROID_APP_PATH", "").strip()
+        if env_app:
+            candidates.append(Path(env_app))
+        candidates.append(Path.cwd())
+
+        for directory in candidates:
+            path = directory / lib_filename
+            if path.is_file():
+                return ctypes.CDLL(str(path))
+        raise PyMobileError(
+            f"Native library {lib_filename!r} not found for plugin {self.name!r}",
+            hint="Ensure the plugin .so is packaged in jni/<abi>/ or set PYMOBILE_NATIVE_LIB_DIR.",
+        )
 
 
 class PluginRegistry:

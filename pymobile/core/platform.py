@@ -12,13 +12,14 @@ import sys
 from enum import Enum
 from functools import lru_cache
 
-__all__ = ["Platform", "current_platform", "is_android", "is_desktop"]
+__all__ = ["Platform", "current_platform", "is_android", "is_desktop", "is_ios"]
 
 
 class Platform(str, Enum):
     """Supported runtime environments."""
 
     ANDROID = "android"
+    IOS = "ios"
     DESKTOP = "desktop"
 
     def __str__(self) -> str:  # pragma: no cover - trivial
@@ -31,7 +32,9 @@ def current_platform() -> Platform:
 
     Android is recognised by the markers set by the python-for-android
     bootstrap (``ANDROID_ARGUMENT``/``ANDROID_APP_PATH``) or by the Android
-    system itself (``ANDROID_ROOT`` + ``ANDROID_DATA``).
+    system itself (``ANDROID_ROOT`` + ``ANDROID_DATA``). Experimental iOS
+    runtimes are recognised via ``sys.platform == "ios"`` or
+    ``PYMOBILE_IOS_BUNDLE``.
     """
     env = os.environ
     if env.get("PYMOBILE_FORCE_PLATFORM"):
@@ -42,12 +45,19 @@ def current_platform() -> Platform:
         return Platform.ANDROID
     if sys.platform == "android":  # Python 3.13+ native Android build
         return Platform.ANDROID
+    if sys.platform == "ios" or "PYMOBILE_IOS_BUNDLE" in env:
+        return Platform.IOS
     return Platform.DESKTOP
 
 
 def is_android() -> bool:
     """``True`` when running inside an Android application."""
     return current_platform() is Platform.ANDROID
+
+
+def is_ios() -> bool:
+    """``True`` when running inside an experimental iOS runtime."""
+    return current_platform() is Platform.IOS
 
 
 def is_desktop() -> bool:

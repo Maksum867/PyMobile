@@ -25,6 +25,7 @@ import subprocess
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ...core.config import ProjectConfig
 from ...errors import PyMobileError, ResourceError
@@ -35,10 +36,15 @@ from ..manifest import build_manifest, network_security_config
 from ..packager import FIXED_TIMESTAMP
 from ..toolchain import Toolchain
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from ..native_plugins import PreparedPlugins
+    from ..wheels import PreparedWheels
+
 __all__ = [
     "NativeBackend",
     "NativeBuildResult",
     "elf_load_alignments",
+    "elf_load_alignments_bytes",
     "framework_asset_files",
     "ANDROID_16KB_PAGE_ALIGN",
 ]
@@ -74,6 +80,9 @@ _DESKTOP_ONLY_FRAMEWORK = (
     "cli_parser.py",
     "cli_preview.py",
     "cli_device.py",
+    "cli_wheels.py",
+    "cli_plugins.py",
+    "cli_registry.py",
     "core/ui/mockup.py",
     "core/ui/_mockup_colors.py",
     "core/ui/_mockup_fonts.py",
@@ -120,20 +129,8 @@ def framework_asset_files() -> list[Path]:
     return sorted(files)
 
 
-def elf_load_alignments(path: Path) -> tuple[int, ...]:
-    """``p_align`` of every ``PT_LOAD`` segment of an ELF file.
-
-    The 16 KB page-size requirement is about the ELF *program headers*, and it
-    was verified on the shipped bridge: both prebuilt libraries now have
-    ``p_align = 0x4000`` (16 KB), matching the official CPython runtime
-    libraries they link against. Reading the headers here keeps that a build
-    gate rather than a FAQ entry — an APK that ships a 4 KB-aligned bridge
-    installs and then cannot start on a 16 KB-page device.
-    """
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return ()
+def elf_load_alignments_bytes(data: bytes) -> tuple[int, ...]:
+    """``p_align`` of every ``PT_LOAD`` segment of an in-memory ELF binary."""
     if len(data) < 64 or data[:4] != b"\x7fELF":
         return ()
     if data[5] != 1:  # big-endian: no Android ABI uses it
@@ -155,6 +152,23 @@ def elf_load_alignments(path: Path) -> tuple[int, ...]:
             continue
         alignments.append(struct.unpack_from("<Q" if is64 else "<I", header, 48 if is64 else 28)[0])
     return tuple(alignments)
+
+
+def elf_load_alignments(path: Path) -> tuple[int, ...]:
+    """``p_align`` of every ``PT_LOAD`` segment of an ELF file.
+
+    The 16 KB page-size requirement is about the ELF *program headers*, and it
+    was verified on the shipped bridge: both prebuilt libraries now have
+    ``p_align = 0x4000`` (16 KB), matching the official CPython runtime
+    libraries they link against. Reading the headers here keeps that a build
+    gate rather than a FAQ entry — an APK that ships a 4 KB-aligned bridge
+    installs and then cannot start on a 16 KB-page device.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ()
+    return elf_load_alignments_bytes(data)
 
 
 def debug_keystore_path(package: str) -> Path:
@@ -448,6 +462,16 @@ class NativeBackend:
         #: Build fingerprint, recorded in the APK so the launcher re-extracts
         #: its payload when the content changes (see ``set_payload_digest``).
         self._payload_digest = ""
+        self._prepared_wheels: PreparedWheels | None = None
+        self._prepared_plugins: PreparedPlugins | None = None
+
+    def set_prepared_wheels(self, prepared: PreparedWheels) -> None:
+        """Attach prepared native/universal wheels to be packaged into this APK."""
+        self._prepared_wheels = prepared
+
+    def set_prepared_plugins(self, prepared: PreparedPlugins) -> None:
+        """Attach prepared native plugins (JARs, Java, .so, manifest, assets)."""
+        self._prepared_plugins = prepared
 
     # -- 0. entry point ----------------------------------------------------
     @property
@@ -669,7 +693,11 @@ else:
         """
         project_java = self.config.root / "java"
         overlay_sources = sorted(project_java.rglob("*.java")) if project_java.is_dir() else []
-        project_overlay = bool(overlay_sources)
+        plugin_java = bool(
+            self._prepared_plugins
+            and (self._prepared_plugins.java_files or self._prepared_plugins.jars)
+        )
+        project_overlay = bool(overlay_sources) or plugin_java
         use_prebuilt = os.environ.get("PYMOBILE_BUILD_JAVA") == "0" and not project_overlay
         if use_prebuilt:
             return self._use_prebuilt_dex(workdir)
@@ -743,6 +771,7 @@ else:
         src.mkdir(parents=True, exist_ok=True)
         framework_sources = (
             "Native.java",
+            "ServiceRpc.java",
             "DeviceServices.java",
             "MediaServices.java",
             "ViewBuilder.java",
@@ -765,6 +794,33 @@ else:
         for name in framework_sources:
             shutil.copy2(resource_path("android", "java", name), src / name)
 
+        # Include optional Android device service implementations (FCM, Camera,
+        # Location, Biometrics, ForegroundService, PluginBridge) when present.
+        try:
+            services_dir = resource_path("android", "services")
+        except ResourceError:
+            services_dir = None
+        if services_dir is not None and services_dir.is_dir():
+            svc_dest = src / "org" / "pymobile" / "app" / "services"
+            svc_dest.mkdir(parents=True, exist_ok=True)
+            for svc_java in sorted(services_dir.glob("*.java")):
+                shutil.copy2(svc_java, svc_dest / svc_java.name)
+
+        # Native plugin Java sources and JARs.
+        plugin_jars: list[Path] = []
+        if self._prepared_plugins is not None:
+            plugin_jars = list(self._prepared_plugins.jars)
+            for p_java in self._prepared_plugins.java_files:
+                target = src / p_java.name
+                # Preserve package subdirectories when source lives under a java/ root.
+                if "java" in p_java.parts:
+                    idx = len(p_java.parts) - 1 - p_java.parts[::-1].index("java")
+                    rel_parts = p_java.parts[idx + 1 :]
+                    if rel_parts:
+                        target = src.joinpath(*rel_parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p_java, target)
+
         # A project may replace a framework source with a same-named file at
         # java/<Name>.java, or add any number of package-organised Java files
         # (the generated widget renderers live under java/org/pymobile/app/…).
@@ -780,6 +836,9 @@ else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(overlay, target)
 
+        classpath = os.pathsep.join(
+            [str(self.toolchain.platform_jar), *(str(jar) for jar in plugin_jars)]
+        )
         classes = workdir / "classes"
         classes.mkdir(parents=True, exist_ok=True)
         try:
@@ -798,7 +857,7 @@ else:
                     "-bootclasspath",
                     self.toolchain.platform_jar,
                     "-classpath",
-                    self.toolchain.platform_jar,
+                    classpath,
                     "-d",
                     classes,
                     *sorted(src.rglob("*.java")),
@@ -839,6 +898,7 @@ else:
                 "--output",
                 dex_dir,
                 archive,
+                *plugin_jars,
             ],
             step="d8",
             java_home=self.toolchain.java_home,
@@ -884,6 +944,11 @@ else:
                 network_security_config(self.config.network_pins), encoding="utf-8"
             )
 
+        if self._prepared_plugins is not None:
+            for plugin_res in self._prepared_plugins.res_dirs:
+                if plugin_res.is_dir():
+                    shutil.copytree(plugin_res, res, dirs_exist_ok=True)
+
         flat = workdir / "flat"
         flat.mkdir(parents=True, exist_ok=True)
         _run([self.toolchain.aapt2, "compile", "--dir", res, "-o", flat], step="aapt2 compile")
@@ -895,6 +960,9 @@ else:
                 activity="org.pymobile.app.MainActivity",
                 app_name=self.app_name,
                 debuggable=self.debuggable,
+                plugin_manifest=(
+                    self._prepared_plugins.manifest if self._prepared_plugins else None
+                ),
             ),
             encoding="utf-8",
         )
@@ -974,6 +1042,13 @@ else:
 
         for name, path in sources:
             assets[f"assets/app/{name}"] = path
+
+        if self._prepared_wheels is not None:
+            assets.update(self._prepared_wheels.assets)
+            self._extra_assets.update(self._prepared_wheels.extra_assets)
+
+        if self._prepared_plugins is not None:
+            assets.update(self._prepared_plugins.assets)
 
         # Bundle the framework itself: the app imports `pymobile` on device.
         assets.update(self._framework_assets())

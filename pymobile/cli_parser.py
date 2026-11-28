@@ -111,7 +111,7 @@ def build_parser(
         "--template",
         choices=tuple(TEMPLATES),
         default=None,  # asked interactively, "basic" otherwise
-        help="starter app: basic (counter), list (add/delete rows) or form (text input + save)",
+        help="starter app: basic, list, form, crud-auth-sync, offline-first, or data-app",
     )
     init.set_defaults(func=commands["init"])
 
@@ -195,6 +195,17 @@ def build_parser(
             "CPU architecture of the APK: arm64-v8a (phones, the default) or "
             "x86_64 (the Android Studio emulator); overrides `abis` in pymobile.toml"
         ),
+    )
+    build.add_argument(
+        "--platform",
+        choices=("android", "ios"),
+        default="android",
+        help="target platform: android (default) or ios (experimental Swift/CPython scaffolding)",
+    )
+    build.add_argument(
+        "--xcode-build",
+        action="store_true",
+        help="with --platform ios: invoke xcodebuild after generating the Swift/CPython project",
     )
     build.set_defaults(func=commands["build"])
 
@@ -531,6 +542,81 @@ def build_parser(
     )
     deps_check.set_defaults(func=commands["deps_check"])
 
+    wheels = sub.add_parser("wheels", help="manage Android native wheels", parents=[common])
+    wheels_actions = wheels.add_subparsers(dest="wheels_action", required=True)
+    wheels_add = wheels_actions.add_parser(
+        "add",
+        help="add Android native or universal wheels (numpy, Pillow, cryptography, orjson)",
+        parents=[common],
+    )
+    wheels_add.add_argument("wheels", nargs="+", help="package names or .whl paths")
+    wheels_add.add_argument("--abi", choices=("arm64-v8a", "x86_64"), help="target single ABI")
+    wheels_add.add_argument("--index-url", help="custom PyPI / Android wheel index URL")
+    wheels_add.add_argument(
+        "--find-links", action="append", default=[], help="local directory or HTML wheelhouse"
+    )
+    wheels_add.add_argument(
+        "--no-deps", action="store_true", help="skip resolving transitive dependencies"
+    )
+    wheels_add.set_defaults(func=commands["wheels_add"])
+    wheels_list = wheels_actions.add_parser(
+        "list", help="list configured Android wheels", parents=[common]
+    )
+    wheels_list.set_defaults(func=commands["wheels_list"])
+    wheels_check = wheels_actions.add_parser(
+        "check", help="validate configured Android wheels and 16 KB alignment", parents=[common]
+    )
+    wheels_check.set_defaults(func=commands["wheels_check"])
+    wheels_remove = wheels_actions.add_parser(
+        "remove", help="remove a wheel from pymobile.toml", parents=[common]
+    )
+    wheels_remove.add_argument("target", help="distribution name or .whl path")
+    wheels_remove.set_defaults(func=commands["wheels_remove"])
+
+    plugin = sub.add_parser("plugin", help="manage native Android plugins", parents=[common])
+    plugin_actions = plugin.add_subparsers(dest="plugin_action", required=True)
+    plugin_add = plugin_actions.add_parser(
+        "add",
+        help="scaffold a native plugin or register an existing plugin directory / .aar",
+        parents=[common],
+    )
+    plugin_add.add_argument("target", help="plugin name, directory path, or .aar file")
+    plugin_add.add_argument("--package", help="Java package name when scaffolding a new plugin")
+    plugin_add.set_defaults(func=commands["plugin_add"])
+    plugin_list = plugin_actions.add_parser(
+        "list", help="list configured native plugins", parents=[common]
+    )
+    plugin_list.set_defaults(func=commands["plugin_list"])
+    plugin_check = plugin_actions.add_parser(
+        "check", help="validate native plugin manifests, AARs, and .so alignment", parents=[common]
+    )
+    plugin_check.set_defaults(func=commands["plugin_check"])
+
+    registry = sub.add_parser(
+        "registry",
+        help="inspect the verified Android package registry (100+ pure-Python & wheel packages)",
+        parents=[common],
+    )
+    reg_actions = registry.add_subparsers(dest="registry_action", required=True)
+    reg_list = reg_actions.add_parser("list", help="list verified packages", parents=[common])
+    reg_list.add_argument("--kind", choices=("pure-python", "native-wheel"), help="filter by kind")
+    reg_list.add_argument("--category", help="filter by category")
+    reg_list.add_argument("--json", action="store_true", help="emit JSON catalog")
+    reg_list.set_defaults(func=commands["registry_list"])
+
+    reg_check = reg_actions.add_parser(
+        "check", help="check project dependencies and wheels against registry", parents=[common]
+    )
+    reg_check.add_argument("--json", action="store_true", help="emit JSON report")
+    reg_check.set_defaults(func=commands["registry_check"])
+
+    reg_smoke = reg_actions.add_parser(
+        "smoke", help="generate a device smoke-test script for packages", parents=[common]
+    )
+    reg_smoke.add_argument("packages", nargs="*", help="optional package names (defaults to all)")
+    reg_smoke.add_argument("-o", "--output", metavar="PATH", help="write script to PATH")
+    reg_smoke.set_defaults(func=commands["registry_smoke"])
+
     logs = sub.add_parser(
         "logs", help="show app Python tracebacks from adb logcat", parents=[common]
     )
@@ -545,5 +631,34 @@ def build_parser(
     size.add_argument("apk", nargs="?", help="APK path (defaults to configured output)")
     size.add_argument("--json", action="store_true", help="machine-readable report")
     size.set_defaults(func=commands["size"])
+
+    inspect_cmd = sub.add_parser(
+        "inspect",
+        help="inspect the rendered widget tree (ids, props, styles, bounds)",
+        parents=[common, where],
+    )
+    inspect_cmd.add_argument("--wid", help="focus on a specific widget id")
+    inspect_cmd.add_argument("--size", metavar="WxH", help="screen size in dp (default: 360x640)")
+    inspect_cmd.add_argument("--json", action="store_true", help="emit JSON tree")
+    inspect_cmd.set_defaults(func=commands["inspect"])
+
+    hot_reload = sub.add_parser(
+        "hot-reload",
+        help="run the on-device hot reload delta server",
+        parents=[common],
+    )
+    hot_reload.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")
+    hot_reload.add_argument("--port", type=int, default=8766, help="listen port (default: 8766)")
+    hot_reload.add_argument(
+        "--interval", type=float, default=0.4, help="file scan interval in seconds"
+    )
+    hot_reload.add_argument(
+        "--adb-reverse", action="store_true", help="run adb reverse tcp:<port> for USB device"
+    )
+    hot_reload.add_argument("--device", metavar="SERIAL", help="adb device serial")
+    hot_reload.add_argument(
+        "--once", action="store_true", help="start, bind port, and exit immediately (for checks)"
+    )
+    hot_reload.set_defaults(func=commands["hot_reload"])
 
     return parser

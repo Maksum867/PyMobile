@@ -18,24 +18,69 @@ Build it with ``pymobile build``.
 
 from __future__ import annotations
 
-__version__ = "0.15.1"
+__version__ = "0.16.0"
 __author__ = "MAKSYM KHLYSTUN"
 __license__ = "MIT"
 
 from .core.api import (
+    DEVICE_API_CATALOG,
+    BatteryInfo,
+    BiometricResult,
+    Biometrics,
+    BiometricStatus,
+    BleCharacteristic,
+    BleDevice,
+    BleManager,
+    BleService,
+    CalendarEvent,
+    CalendarService,
+    Camera,
+    ConnectionType,
+    Connectivity,
+    ContactEntry,
+    Contacts,
+    DeepLink,
+    DeepLinks,
+    DeviceDetails,
+    DeviceInfo,
+    ForegroundService,
+    ForegroundServiceConfig,
+    ForegroundServiceType,
+    IapProduct,
+    IapPurchase,
+    InAppPurchases,
+    LocationFix,
+    LocationService,
+    MapCoordinate,
+    MapMarker,
+    MapRoute,
+    Maps,
     ModelMigration,
     ModelStore,
+    NdefRecord,
+    NetworkStatus,
+    NfcManager,
+    NfcTag,
     Notifications,
     Permission,
     PermissionManager,
+    PhotoResult,
+    ProductType,
+    PushMessage,
+    PushNotifications,
+    Q,
+    SensorReading,
+    Sensors,
+    SensorType,
     Share,
     Storage,
     Vibration,
+    VideoResult,
     default_storage_path,
 )
 from .core.api.audio import AudioPlayer, AudioRecorder
 from .core.app import App
-from .core.bridge import Bridge, PickedFile, StubBridge
+from .core.bridge import Bridge, IosBridge, PickedFile, StubBridge
 from .core.config import ProjectConfig, load_config
 from .core.events import Event, EventBus
 from .core.i18n import (
@@ -56,9 +101,17 @@ from .core.i18n import (
 )
 from .core.jobs import JobHandle, JobManager
 from .core.net import HttpCache, HttpClient, HttpFuture, HttpSecurityPolicy, Response
-from .core.platform import Platform, current_platform, is_android, is_desktop
-from .core.plugins import Plugin, PluginRegistry, plugins
+from .core.platform import Platform, current_platform, is_android, is_desktop, is_ios
+from .core.plugins import NativePlugin, Plugin, PluginRegistry, plugins
 from .core.scheduler import Scheduler, TimerHandle
+from .core.telemetry import (
+    AnrReport,
+    AnrWatchdog,
+    Breadcrumb,
+    CrashEvent,
+    CrashReporter,
+    SentryDsn,
+)
 from .core.ui import (
     ICON_NAMES,
     Accordion,
@@ -175,6 +228,7 @@ from .core.ui.registry import (
     unregister_widget_type,
 )
 from .core.validation import ValidationError, Validator
+from .core.wheel_loader import install_wheel_loader as _install_wheel_loader
 from .deprecation import PyMobileDeprecationWarning
 from .errors import (
     BridgeError,
@@ -249,25 +303,79 @@ __all__ = [
     "EventBus",
     "Scheduler",
     "TimerHandle",
+    # telemetry
+    "AnrReport",
+    "AnrWatchdog",
+    "Breadcrumb",
+    "CrashEvent",
+    "CrashReporter",
+    "SentryDsn",
     # platform
     "Platform",
     "current_platform",
     "is_android",
     "is_desktop",
+    "is_ios",
     # android apis
+    "DEVICE_API_CATALOG",
+    "BatteryInfo",
+    "BiometricResult",
+    "BiometricStatus",
+    "Biometrics",
+    "BleCharacteristic",
+    "BleDevice",
+    "BleManager",
+    "BleService",
+    "CalendarEvent",
+    "CalendarService",
+    "Camera",
+    "ConnectionType",
+    "Connectivity",
+    "ContactEntry",
+    "Contacts",
+    "DeepLink",
+    "DeepLinks",
+    "DeviceDetails",
+    "DeviceInfo",
+    "ForegroundService",
+    "ForegroundServiceConfig",
+    "ForegroundServiceType",
+    "IapProduct",
+    "IapPurchase",
+    "InAppPurchases",
+    "LocationFix",
+    "LocationService",
+    "MapCoordinate",
+    "MapMarker",
+    "MapRoute",
+    "Maps",
+    "NdefRecord",
+    "NetworkStatus",
+    "NfcManager",
+    "NfcTag",
     "Notifications",
+    "PhotoResult",
+    "ProductType",
+    "PushMessage",
+    "PushNotifications",
+    "SensorReading",
+    "SensorType",
+    "Sensors",
     "Vibration",
+    "VideoResult",
     "Share",
     "AudioPlayer",
     "AudioRecorder",
     "PickedFile",
     "Bridge",
+    "IosBridge",
     "StubBridge",
     "Permission",
     "PermissionManager",
     "Storage",
     "ModelStore",
     "ModelMigration",
+    "Q",
     "default_storage_path",
     # networking
     "HttpClient",
@@ -362,6 +470,7 @@ __all__ = [
     # jobs & plugins
     "JobManager",
     "JobHandle",
+    "NativePlugin",
     "Plugin",
     "PluginRegistry",
     "plugins",
@@ -393,3 +502,7 @@ from . import log as _log_module
 
 _sys.modules.setdefault(f"{__name__}.logging", _log_module)
 logging = _log_module
+
+# Register the native wheel extension loader automatically when running on
+# Android with packaged native wheels (_pymobile_native_wheels.json).
+_install_wheel_loader()

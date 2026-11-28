@@ -1,0 +1,22 @@
+// swift-tools-version: 5.9
+// Experimental PyMobile iOS SwiftPM manifest.
+import PackageDescription
+
+let package = Package(
+    name: "{target_name}",
+    platforms: [
+        .iOS(.v{ios_min_major})
+    ],
+    products: [
+        .library(name: "{target_name}", targets: ["{target_name}"])
+    ],
+    targets: [
+        .target(
+            name: "{target_name}",
+            path: "Sources",
+            resources: [
+                .copy("../Resources/AppBundle")
+            ]
+        )
+    ]
+)
