@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+from .app_settings import AppSettings, SettingsSection
 from .audio import AudioPlayer, AudioRecorder
+from .background_tasks import (
+    MIN_PERIODIC_INTERVAL_S,
+    BackgroundTask,
+    BackgroundTaskConstraints,
+    BackgroundTaskEvent,
+    BackgroundTasks,
+)
 from .biometrics import BiometricResult, Biometrics, BiometricStatus
 from .ble import BleCharacteristic, BleDevice, BleManager, BleService
 from .calendar import CalendarEvent, CalendarService
@@ -49,11 +57,19 @@ DEVICE_API_CATALOG: dict[str, str] = {
     "connectivity": "Connectivity",
     "device_info": "DeviceInfo",
     "calendar": "CalendarService",
+    "background_tasks": "BackgroundTasks",
+    "app_settings": "AppSettings",
 }
 
 __all__ = [
+    "MIN_PERIODIC_INTERVAL_S",
+    "AppSettings",
     "AudioPlayer",
     "AudioRecorder",
+    "BackgroundTask",
+    "BackgroundTaskConstraints",
+    "BackgroundTaskEvent",
+    "BackgroundTasks",
     "BatteryInfo",
     "BiometricResult",
     "BiometricStatus",
@@ -103,6 +119,7 @@ __all__ = [
     "SensorReading",
     "SensorType",
     "Sensors",
+    "SettingsSection",
     "Share",
     "Storage",
     "Vibration",

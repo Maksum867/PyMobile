@@ -1,4 +1,4 @@
-"""The tutorial and the beginner page must describe the code that exists.
+"""The beginner page and contributing docs must describe the code that exists.
 
 Documentation rots silently: a renamed widget or a moved command leaves a
 copy-paste-able snippet that raises for every beginner who tries it. These
@@ -15,22 +15,23 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
-PAGES = (DOCS / "TUTORIAL.md", DOCS / "BEGINNER-MISTAKES.md", DOCS / "CONTRIBUTING.md")
+PAGES = (DOCS / "BEGINNER-MISTAKES.md", DOCS / "CONTRIBUTING.md")
 
 
-def test_every_name_the_tutorial_imports_exists() -> None:
-    """A renamed widget must not survive in the tutorial's import lines."""
+def test_every_name_the_docs_import_exists() -> None:
+    """A renamed widget must not survive in the docs' import lines."""
     import pymobile
 
-    tutorial = (DOCS / "TUTORIAL.md").read_text(encoding="utf-8")
     imported: set[str] = set()
-    for block in re.findall(r"from pymobile import \(([^)]*)\)", tutorial):
-        imported.update(part.strip() for part in block.split(",") if part.strip())
-    for line in re.findall(r"from pymobile import ([^(\n]+)", tutorial):
-        imported.update(part.strip() for part in line.split(",") if part.strip())
-    assert imported, "no `from pymobile import` line was found in the tutorial"
+    for path in PAGES:
+        text = path.read_text(encoding="utf-8")
+        for block in re.findall(r"from pymobile import \(([^)]*)\)", text):
+            imported.update(part.strip() for part in block.split(",") if part.strip())
+        for line in re.findall(r"from pymobile import ([^(\n]+)", text):
+            imported.update(part.strip() for part in line.split(",") if part.strip())
+    assert imported, "no `from pymobile import` line was found in the docs"
     missing = sorted(name for name in imported if not hasattr(pymobile, name))
-    assert not missing, f"the tutorial imports names that do not exist: {missing}"
+    assert not missing, f"the docs import names that do not exist: {missing}"
 
 
 def test_the_documented_commands_exist() -> None:
@@ -105,7 +106,7 @@ def test_relative_links_resolve(page: Path) -> None:
 
 
 def test_the_repository_keeps_no_examples_tree() -> None:
-    """Examples live in the tutorial, not in a second copy of the code.
+    """Examples live in the docs, not in a second copy of the code.
 
     The project used to carry an `examples/` folder; it drifted out of date and
     was removed once. Restoring it means maintaining a second copy of every

@@ -171,6 +171,15 @@ class StubBridge(Bridge):
             "power_save_mode": False,
         }
         self.stub_calendar_events: list[dict[str, Any]] = []
+        self.shared_files: list[dict[str, Any]] = []
+        self.saved_file_uri: str | None = None
+        self.picked_directory_uri: str | None = None
+        self.network_monitoring: bool = False
+        self.nfc_listening: bool = False
+        self.stub_background_tasks: dict[str, dict[str, Any]] = {}
+        self.stub_pending_background_events: list[dict[str, Any]] = []
+        self.opened_settings: list[str] = []
+        self.stub_notifications_enabled: bool = True
 
     # -- helpers -----------------------------------------------------------
     def _record(self, name: str, **kwargs: Any) -> None:
@@ -802,6 +811,135 @@ class StubBridge(Bridge):
             }
         )
         return event_id
+
+    # -- file sharing & SAF document export / directory pick ---------------
+    def share_files(
+        self,
+        paths: list[str],
+        *,
+        mime_type: str = "",
+        text: str = "",
+        subject: str = "",
+    ) -> bool:
+        self._record(
+            "share_files",
+            paths=list(paths),
+            mime_type=mime_type,
+            text=text,
+            subject=subject,
+        )
+        self.shared_files.append(
+            {
+                "paths": list(paths),
+                "mime_type": mime_type,
+                "text": text,
+                "subject": subject,
+            }
+        )
+        return True
+
+    def save_file(
+        self,
+        source_path: str,
+        *,
+        suggested_name: str = "",
+        mime_type: str = "",
+    ) -> str | None:
+        self._record(
+            "save_file",
+            source_path=source_path,
+            suggested_name=suggested_name,
+            mime_type=mime_type,
+        )
+        if self.saved_file_uri is not None:
+            return self.saved_file_uri or None
+        name = suggested_name or Path(source_path).name
+        return f"content://stub.documents/{name}"
+
+    def pick_directory(self) -> str | None:
+        self._record("pick_directory")
+        return self.picked_directory_uri
+
+    # -- live connectivity & NFC reader monitoring -------------------------
+    def network_monitor_start(self) -> bool:
+        self._record("network_monitor_start")
+        self.network_monitoring = True
+        return True
+
+    def network_monitor_stop(self) -> bool:
+        self._record("network_monitor_stop")
+        self.network_monitoring = False
+        return True
+
+    def nfc_start_listening(self) -> bool:
+        self._record("nfc_start_listening")
+        self.nfc_listening = True
+        return True
+
+    def nfc_stop_listening(self) -> bool:
+        self._record("nfc_stop_listening")
+        self.nfc_listening = False
+        return True
+
+    # -- OS-scheduled background tasks -------------------------------------
+    def background_task_schedule(
+        self,
+        *,
+        task_id: str,
+        interval_s: float = 0.0,
+        delay_s: float = 0.0,
+        periodic: bool = False,
+        requires_network: bool = False,
+        requires_unmetered: bool = False,
+        requires_charging: bool = False,
+        requires_battery_not_low: bool = False,
+        persisted: bool = False,
+        payload: dict[str, Any] | None = None,
+    ) -> bool:
+        entry: dict[str, Any] = {
+            "task_id": task_id,
+            "periodic": periodic,
+            "interval_s": float(interval_s),
+            "delay_s": float(delay_s),
+            "requires_network": bool(requires_network or requires_unmetered),
+            "requires_unmetered": bool(requires_unmetered),
+            "requires_charging": bool(requires_charging),
+            "requires_battery_not_low": bool(requires_battery_not_low),
+            "persisted": bool(persisted),
+            "payload": dict(payload or {}),
+        }
+        self._record("background_task_schedule", **entry)
+        self.stub_background_tasks[task_id] = entry
+        return True
+
+    def background_task_cancel(self, task_id: str) -> bool:
+        self._record("background_task_cancel", task_id=task_id)
+        return self.stub_background_tasks.pop(task_id, None) is not None
+
+    def background_task_cancel_all(self) -> bool:
+        self._record("background_task_cancel_all")
+        self.stub_background_tasks.clear()
+        return True
+
+    def background_task_list(self) -> list[dict[str, Any]]:
+        self._record("background_task_list")
+        return [dict(item) for item in self.stub_background_tasks.values()]
+
+    def background_task_drain_pending(self) -> list[dict[str, Any]]:
+        self._record("background_task_drain_pending")
+        items = [dict(item) for item in self.stub_pending_background_events]
+        self.stub_pending_background_events.clear()
+        return items
+
+    # -- system app settings -----------------------------------------------
+    def open_app_settings(self, section: str = "app") -> bool:
+        self._record("open_app_settings", section=section)
+        self.opened_settings.append(section)
+        return True
+
+    def notifications_enabled(self) -> bool:
+        self._record("notifications_enabled")
+        return bool(self.stub_notifications_enabled)
 
 
 class StubAudioPlayer:

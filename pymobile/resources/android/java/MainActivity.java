@@ -70,8 +70,15 @@ public class MainActivity extends Activity {
     private boolean canGoBack;
     /** Last system light/dark state, sent to Python as a "theme" event. */
     private boolean lastDark;
+    /** Whether this Activity has already entered onDestroy(). */
+    private volatile boolean destroyed;
+    /** Whether Python has been notified that this window is stopped. */
+    private boolean windowStopped;
     /** Whether the keyboard is up (a WindowInsets event already reported). */
     private boolean keyboardVisible;
+
+    private static final String STATE_DARK = "pymobile.dark";
+    private static final String STATE_CAN_GO_BACK = "pymobile.can_go_back";
 
     /**
      * Released once the activity reaches the resumed state.
@@ -79,17 +86,29 @@ public class MainActivity extends Activity {
      * Python starts from onCreate and may ask for a permission immediately.
      * requestPermissions() issued before the window is ready is dropped by the
      * system without ever showing a dialog, which looks like an instant denial.
+     * Reset on every onCreate() so recreated activities gate properly too.
      */
-    private static final CountDownLatch resumedLatch = new CountDownLatch(1);
+    private static volatile CountDownLatch resumedLatch = new CountDownLatch(1);
 
     /** The running activity, or null while it is being recreated. */
     static MainActivity current() {
         return instance;
     }
 
+    private boolean isWindowGone() {
+        return destroyed || instance != this || isFinishing() || isDestroyed();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CountDownLatch previousLatch = resumedLatch;
+        resumedLatch = new CountDownLatch(1);
+        if (previousLatch != null) {
+            previousLatch.countDown();
+        }
+        destroyed = false;
+        windowStopped = false;
         instance = this;
 
         container = new FrameLayout(this) {
@@ -115,6 +134,9 @@ public class MainActivity extends Activity {
 
         showPlaceholder("Starting Python…");
         lastDark = systemIsDark();
+        if (savedInstanceState != null) {
+            setCanGoBack(savedInstanceState.getBoolean(STATE_CAN_GO_BACK, false));
+        }
 
         if (PythonRuntime.isRunning()) {
             // The process outlived its Activity (the usual "back, then open
@@ -122,6 +144,8 @@ public class MainActivity extends Activity {
             // Python is still alive with the whole application state in it, so
             // the only correct thing to do is hand it the new window — restart
             // it and every counter, screen and job is lost.
+            Native.dispatchEvent("", "theme", lastDark ? "dark" : "light");
+            Native.dispatchEvent("", "orientation", currentOrientation(lastConfiguration));
             Native.dispatchEvent("", "__lifecycle__", "resume");
             return;
         }
@@ -149,11 +173,14 @@ public class MainActivity extends Activity {
     }
 
 
-        /** Build the tree off the JSON Python sent us and swap it in. */
+    /** Build the tree off the JSON Python sent us and swap it in. */
     void renderTree(final String json) {
         ui.post(new Runnable() {
             @Override
             public void run() {
+                if (isWindowGone() || builder == null || container == null) {
+                    return;
+                }
                 try {
                     JSONObject root = new JSONObject(json);
                     String requestedTitle = root.optString("app_title", "");
@@ -189,6 +216,8 @@ public class MainActivity extends Activity {
                         // replay the transition after a configuration change.
                         root.remove("navigation");
                         lastJson = root.toString();
+                        // Drop generation-scoped scroll serials from retired screens.
+                        builder.scrollSerials.clear();
                     } else {
                         lastJson = json;
                     }
@@ -450,7 +479,9 @@ public class MainActivity extends Activity {
         ui.post(new Runnable() {
             @Override
             public void run() {
-                showPlaceholder(message);
+                if (!isWindowGone() && container != null) {
+                    showPlaceholder(message);
+                }
             }
         });
     }
@@ -461,6 +492,9 @@ public class MainActivity extends Activity {
      * Called from the Python thread, never from the UI thread.
      */
     static boolean requestPermissionBlocking(final Activity activity, final String permission) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return false;
+        }
         // The window must be up before a dialog can be shown.
         try {
             if (!resumedLatch.await(10, TimeUnit.SECONDS)) {
@@ -468,6 +502,10 @@ public class MainActivity extends Activity {
             }
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
+            return DeviceServices.hasPermission(activity, permission);
+        }
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            return DeviceServices.hasPermission(activity, permission);
         }
 
         // Request codes must fit in 16 bits; wrap around well below that.
@@ -477,6 +515,10 @@ public class MainActivity extends Activity {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
+                if (activity.isFinishing() || activity.isDestroyed()) {
+                    request.latch.countDown();
+                    return;
+                }
                 activity.requestPermissions(new String[]{permission}, code);
             }
         });
@@ -518,6 +560,28 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         MediaServices.onPickResult(requestCode, resultCode, data);
+        dispatchOptionalActivityResult(
+                "org.pymobile.app.services.CameraService", requestCode, resultCode, data);
+        dispatchOptionalActivityResult(
+                "org.pymobile.app.services.FileShareService", requestCode, resultCode, data);
+    }
+
+    private static void dispatchOptionalActivityResult(
+            String className, int requestCode, int resultCode, Intent data) {
+        try {
+            Class<?> cls = Class.forName(className);
+            cls.getMethod("onActivityResult", int.class, int.class, Intent.class)
+                    .invoke(null, requestCode, resultCode, data);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void invokeOptionalCancelPending(String className) {
+        try {
+            Class<?> cls = Class.forName(className);
+            cls.getMethod("cancelPending").invoke(null);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -526,9 +590,24 @@ public class MainActivity extends Activity {
         int changes = lastConfiguration == null ? 0xFFFFFFFF : newConfig.diff(lastConfiguration);
         lastConfiguration = new Configuration(newConfig);
 
+        // Cancel any in-flight screen transition when the screen rotates or
+        // resizes so a half-translated outgoing view is not left offset at the
+        // old window width.
+        if ((changes & (ActivityInfoCompat.CONFIG_ORIENTATION
+                | ActivityInfoCompat.CONFIG_SCREEN_SIZE
+                | ActivityInfoCompat.CONFIG_SMALLEST_SCREEN_SIZE
+                | ActivityInfoCompat.CONFIG_SCREEN_LAYOUT)) != 0) {
+            settleActiveTransitions();
+            if (PythonRuntime.isRunning()) {
+                Native.dispatchEvent("", "orientation", currentOrientation(newConfig));
+            }
+        }
         // dp/sp sizes are computed when views are built: rebuild at the new
         // density / font scale (patching would keep the old sizes).
         if ((changes & (ActivityInfoCompat.CONFIG_DENSITY | ActivityInfoCompat.CONFIG_FONT_SCALE)) != 0) {
+            if (builder != null) {
+                builder.dispose();
+            }
             builder = new ViewBuilder(this);
             if (lastJson != null) {
                 container.removeAllViews();
@@ -544,8 +623,57 @@ public class MainActivity extends Activity {
         // switch — which used to mean Python never heard about it at all and
         // the app stayed light inside a dark system.
         if ((changes & ActivityInfoCompat.CONFIG_UI_MODE) != 0) {
+            lastDark = systemIsDark();
             container.setBackgroundColor(startupBackground());
-            Native.dispatchEvent("", "theme", systemIsDark() ? "dark" : "light");
+            Native.dispatchEvent("", "theme", lastDark ? "dark" : "light");
+        }
+    }
+
+    private static String currentOrientation(Configuration config) {
+        return config != null && config.orientation == Configuration.ORIENTATION_LANDSCAPE
+                ? "landscape"
+                : "portrait";
+    }
+
+    /** Stop running transition animations and remove stale outgoing screen views. */
+    private void settleActiveTransitions() {
+        if (container == null || builder == null) {
+            return;
+        }
+        View primary = null;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (!builder.isSnackbar(child)) {
+                primary = child;
+                break;
+            }
+        }
+        for (int i = container.getChildCount() - 1; i >= 0; i--) {
+            View child = container.getChildAt(i);
+            if (builder.isSnackbar(child)) {
+                continue;
+            }
+            child.animate().cancel();
+            if (child == primary) {
+                child.setVisibility(View.VISIBLE);
+                child.setTranslationX(0f);
+                child.setTranslationY(0f);
+                child.setAlpha(1f);
+                child.setScaleX(1f);
+                child.setScaleY(1f);
+            } else {
+                container.removeViewAt(i);
+            }
+        }
+    }
+
+    private void syncSystemThemeIfChanged() {
+        boolean dark = systemIsDark();
+        if (dark != lastDark) {
+            lastDark = dark;
+            if (PythonRuntime.isRunning()) {
+                Native.dispatchEvent("", "theme", dark ? "dark" : "light");
+            }
         }
     }
 
@@ -563,12 +691,66 @@ public class MainActivity extends Activity {
         static final int CONFIG_DENSITY = android.content.pm.ActivityInfo.CONFIG_DENSITY;
         static final int CONFIG_FONT_SCALE = android.content.pm.ActivityInfo.CONFIG_FONT_SCALE;
         static final int CONFIG_UI_MODE = android.content.pm.ActivityInfo.CONFIG_UI_MODE;
+        static final int CONFIG_ORIENTATION = android.content.pm.ActivityInfo.CONFIG_ORIENTATION;
+        static final int CONFIG_SCREEN_SIZE = android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE;
+        static final int CONFIG_SMALLEST_SCREEN_SIZE =
+                android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE;
+        static final int CONFIG_SCREEN_LAYOUT =
+                android.content.pm.ActivityInfo.CONFIG_SCREEN_LAYOUT;
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (windowStopped && PythonRuntime.isRunning()) {
+            windowStopped = false;
+            syncSystemThemeIfChanged();
+            Native.dispatchEvent("", "__lifecycle__", "resume");
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         resumedLatch.countDown();
+        syncSystemThemeIfChanged();
+        try {
+            Class.forName("org.pymobile.app.services.NfcService")
+                    .getMethod("resumeIfListening")
+                    .invoke(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        invokeOptionalCancelPending("org.pymobile.app.services.NfcService");
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_DARK, lastDark);
+        outState.putBoolean(STATE_CAN_GO_BACK, canGoBack);
+        // On Android 7-8 (API 24-27), onSaveInstanceState precedes onStop:
+        // flush tracked widget state early so a background process kill cannot
+        // discard unsaved edits.
+        if (PythonRuntime.isRunning() && !windowStopped) {
+            Native.dispatchEvent("", "__lifecycle__", "save_state");
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // Persist state and suppress stale input whenever the app enters the
+        // background: Android does not guarantee onDestroy() before killing a
+        // stopped process.
+        if (PythonRuntime.isRunning() && !windowStopped) {
+            windowStopped = true;
+            PythonRuntime.stopForRecreate();
+        }
     }
 
     /**
@@ -642,8 +824,23 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         // The Python runtime is already running; a tap on a notification (or a
-        // re-launch with SINGLE_TOP) must NOT re-run Python, which would crash.
-        // Just ensure the activity is in the foreground.
+        // re-launch with singleTask) must NOT re-run Python. Forward deep-link
+        // URIs to the live event loop instead.
+        if (intent != null && PythonRuntime.isRunning()) {
+            String data = intent.getDataString();
+            if (data != null && !data.isEmpty()) {
+                Native.dispatchEvent("", "deep_link", data);
+            }
+        }
+    }
+
+    private static void cancelPendingPermissions() {
+        for (Integer code : new java.util.ArrayList<>(pendingPermissions.keySet())) {
+            PendingPermission pending = pendingPermissions.remove(code);
+            if (pending != null) {
+                pending.latch.countDown();
+            }
+        }
     }
 
     /**
@@ -663,20 +860,41 @@ public class MainActivity extends Activity {
      */
     @Override
     protected void onDestroy() {
+        destroyed = true;
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
                     (android.window.OnBackInvokedCallback) backCallback);
             backCallback = null;
         }
+        // Drop queued UI-thread runnables that would otherwise hold this
+        // destroyed Activity until executed or touch detached views.
+        ui.removeCallbacksAndMessages(null);
+        if (container != null) {
+            for (int i = 0; i < container.getChildCount(); i++) {
+                container.getChildAt(i).animate().cancel();
+            }
+            container.removeAllViews();
+        }
+        if (builder != null) {
+            builder.dispose();
+            builder = null;
+        }
+        cancelPendingPermissions();
+        MediaServices.cancelPendingPicks();
+        invokeOptionalCancelPending("org.pymobile.app.services.CameraService");
+        invokeOptionalCancelPending("org.pymobile.app.services.FileShareService");
+        invokeOptionalCancelPending("org.pymobile.app.services.NfcService");
+        invokeOptionalCancelPending("org.pymobile.app.services.BiometricService");
+        resumedLatch.countDown();
         super.onDestroy();
         if (instance == this) {
             instance = null;
         }
-        // An activity that is finishing is not coming back to this process:
-        // stop the interpreter, otherwise a background thread of a finished app
-        // keeps it awake for no one. A pure configuration change is *not* a
-        // finish, and the process stays warm on purpose.
-        if (!isChangingConfigurations()) {
+        // Ensure Python always receives a stop signal before the window dies
+        // (including on configuration-change recreations if onStop was skipped
+        // or racing), while avoiding duplicate stop events after onStop().
+        if (!windowStopped && PythonRuntime.isRunning()) {
+            windowStopped = true;
             PythonRuntime.stopForRecreate();
         }
     }
@@ -789,6 +1007,9 @@ public class MainActivity extends Activity {
         input.post(new Runnable() {
             @Override
             public void run() {
+                if (isWindowGone() || !input.isAttachedToWindow()) {
+                    return;
+                }
                 if (!input.hasFocus()) {
                     input.requestFocus();
                 }

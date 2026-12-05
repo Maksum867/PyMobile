@@ -69,9 +69,9 @@ class JNIBridge(Bridge):
         self._classes[path] = klass
         return klass
 
-    @cached_property
+    @property
     def _activity(self) -> Any:  # pragma: no cover - device-only path
-        """The current Android Activity."""
+        """The current Android Activity (looked up live across recreations)."""
         try:
             return self._autoclass("org.kivy.android.PythonActivity").mActivity
         except Exception:

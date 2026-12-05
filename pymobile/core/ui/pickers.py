@@ -14,7 +14,8 @@ bounds doing their job).
 from __future__ import annotations
 
 import datetime as _dt
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import Any
 
 from .widget import Widget, callback_name, in_build_scope
@@ -68,7 +69,7 @@ class DatePicker(Widget):
     """A calendar date field with optional ``minimum``/``maximum`` bounds."""
 
     type_name = "DatePicker"
-    __slots__ = ("_value", "minimum", "maximum", "on_change")
+    __slots__ = ("_value", "_initial_value", "minimum", "maximum", "on_change")
 
     def __init__(
         self,
@@ -87,6 +88,7 @@ class DatePicker(Widget):
         self.on_change = on_change
         # Set directly: a listener observes user edits, not construction.
         self._value = self._normalise(value or _dt.date.today().isoformat())
+        self._initial_value = self._value
 
     @property
     def value(self) -> str:
@@ -118,6 +120,19 @@ class DatePicker(Widget):
             if self.on_change is not None and not in_build_scope():
                 self.on_change(text)
 
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed date across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": self._value}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore saved ISO date silently without firing ``on_change``."""
+        value = state.get("value")
+        if isinstance(value, str) and value:
+            with suppress(ValueError):
+                self._value = self._normalise(value)
+
     def props(self) -> dict[str, Any]:
         """The serialised props: the date plus the allowed range and the callback."""
         return {
@@ -133,7 +148,7 @@ class TimePicker(Widget):
     """A wall-clock time field (``HH:MM``, minute resolution)."""
 
     type_name = "TimePicker"
-    __slots__ = ("_value", "on_change")
+    __slots__ = ("_value", "_initial_value", "on_change")
 
     def __init__(
         self,
@@ -146,6 +161,7 @@ class TimePicker(Widget):
         self.on_change = on_change
         # Set directly: a listener observes user edits, not construction.
         self._value = self._normalise(value or _dt.datetime.now().strftime("%H:%M"))
+        self._initial_value = self._value
 
     @property
     def value(self) -> str:
@@ -169,6 +185,19 @@ class TimePicker(Widget):
             # Same guard as DatePicker.set_value(): silent inside build().
             if self.on_change is not None and not in_build_scope():
                 self.on_change(text)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed time across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": self._value}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore saved ``HH:MM`` time silently without firing ``on_change``."""
+        value = state.get("value")
+        if isinstance(value, str) and value:
+            with suppress(ValueError):
+                self._value = self._normalise(value)
 
     def props(self) -> dict[str, Any]:
         """The serialised props: the time and the change callback."""

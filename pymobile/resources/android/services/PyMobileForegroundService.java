@@ -25,6 +25,8 @@ public final class PyMobileForegroundService extends Service {
     private static volatile boolean running = false;
     private static volatile int activeNotificationId = 9001;
     private static volatile String activeChannelId = "pymobile.foreground";
+    /** Application context so update()/stop() still succeed when Activity is gone. */
+    private static volatile Context appContext;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -32,7 +34,14 @@ public final class PyMobileForegroundService extends Service {
     }
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        appContext = getApplicationContext();
+    }
+
+    @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        appContext = getApplicationContext();
         if (intent == null) {
             return START_NOT_STICKY;
         }
@@ -63,9 +72,24 @@ public final class PyMobileForegroundService extends Service {
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     public void onDestroy() {
         running = false;
+        if (Build.VERSION.SDK_INT >= 24) {
+            stopForeground(Service.STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
         super.onDestroy();
+    }
+
+    private static Context resolveContext() {
+        Activity activity = ServiceBridge.currentActivity();
+        if (activity != null) {
+            appContext = activity.getApplicationContext();
+            return appContext;
+        }
+        return appContext;
     }
 
     public static boolean start(
@@ -77,11 +101,11 @@ public final class PyMobileForegroundService extends Service {
         String channelName,
         String icon
     ) {
-        Activity activity = ServiceBridge.currentActivity();
-        if (activity == null) {
+        Context ctx = resolveContext();
+        if (ctx == null) {
             return false;
         }
-        Intent intent = new Intent(activity, PyMobileForegroundService.class);
+        Intent intent = new Intent(ctx, PyMobileForegroundService.class);
         intent.putExtra(EXTRA_TITLE, title);
         intent.putExtra(EXTRA_BODY, body);
         intent.putExtra(EXTRA_TYPE, serviceType);
@@ -89,9 +113,9 @@ public final class PyMobileForegroundService extends Service {
         intent.putExtra(EXTRA_CHANNEL_ID, channelId);
         intent.putExtra(EXTRA_CHANNEL_NAME, channelName);
         if (Build.VERSION.SDK_INT >= 26) {
-            activity.startForegroundService(intent);
+            ctx.startForegroundService(intent);
         } else {
-            activity.startService(intent);
+            ctx.startService(intent);
         }
         return true;
     }
@@ -100,25 +124,25 @@ public final class PyMobileForegroundService extends Service {
         if (!running) {
             return false;
         }
-        Activity activity = ServiceBridge.currentActivity();
-        if (activity == null) {
+        Context ctx = resolveContext();
+        if (ctx == null) {
             return false;
         }
-        NotificationManager nm = (NotificationManager) activity.getSystemService(Context.NOTIFICATION_SERVICE);
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) {
             return false;
         }
-        nm.notify(activeNotificationId, buildNotification(activity, activeChannelId, title, body));
+        nm.notify(activeNotificationId, buildNotification(ctx, activeChannelId, title, body));
         return true;
     }
 
     public static boolean stop() {
-        Activity activity = ServiceBridge.currentActivity();
-        if (activity == null) {
+        Context ctx = resolveContext();
+        if (ctx == null) {
             return false;
         }
         running = false;
-        return activity.stopService(new Intent(activity, PyMobileForegroundService.class));
+        return ctx.stopService(new Intent(ctx, PyMobileForegroundService.class));
     }
 
     private static void ensureChannel(Context ctx, String channelId, String channelName) {
@@ -140,6 +164,22 @@ public final class PyMobileForegroundService extends Service {
             .setContentText(body == null ? "" : body)
             .setSmallIcon(ctx.getApplicationInfo().icon)
             .setOngoing(true);
+        Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+        if (launch != null) {
+            launch.addFlags(
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_NEW_TASK
+            );
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                ctx,
+                activeNotificationId,
+                launch,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    | android.app.PendingIntent.FLAG_IMMUTABLE
+            );
+            builder.setContentIntent(pi);
+        }
         return builder.build();
     }
 

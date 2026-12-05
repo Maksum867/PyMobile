@@ -127,6 +127,4 @@ What works:
 - `python -m pymobile check` — the same mistakes, found before you run anything.
 - `python -m pymobile check-ui` — accessibility gaps and layouts that overflow a
   narrow screen.
-- [TUTORIAL.md](TUTORIAL.md) — the fifteen-minute walkthrough these mistakes come
-  from.
 - `python -m pymobile doctor` — the environment, when a *build* is what fails.

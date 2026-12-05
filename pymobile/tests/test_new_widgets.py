@@ -48,6 +48,7 @@ def test_qr_matrix_matches_segno(ecc: str) -> None:
 
 @pytest.mark.parametrize("size", [240, 320, 500, 800, 1000])
 def test_qr_decodes_with_opencv(size: int) -> None:
+    pytest.importorskip("segno")
     np = pytest.importorskip("numpy")
     cv2 = pytest.importorskip("cv2")
     from PIL import Image, ImageDraw

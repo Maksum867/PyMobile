@@ -1549,6 +1549,19 @@ def _ssl_context() -> ssl.SSLContext:
 
         return ssl.create_default_context(cafile=certifi.where())
     except ImportError:
+        import os
+        from pathlib import Path
+
+        env_ca = os.environ.get("SSL_CERT_FILE", "").strip()
+        if env_ca and Path(env_ca).is_file():
+            return ssl.create_default_context(cafile=env_ca)
+        # Android stores system root CAs in Conscrypt APEX (API 34+) or /system.
+        for ca_dir in (
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts",
+        ):
+            if Path(ca_dir).is_dir():
+                return ssl.create_default_context(capath=ca_dir)
         return ssl.create_default_context()
 
 

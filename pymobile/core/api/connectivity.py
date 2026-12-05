@@ -73,12 +73,24 @@ class Connectivity:
         """Register a listener for connectivity changes."""
         if not callable(callback):
             raise TypeError("connectivity callback must be callable")
+        first = not self._callbacks
         self._callbacks.append(callback)
+        if first:
+            self._bridge.network_monitor_start()
         return lambda: self._remove_callback(callback)
 
     def _remove_callback(self, callback: Callable[[NetworkStatus], Any]) -> None:
         with contextlib.suppress(ValueError):
             self._callbacks.remove(callback)
+        if not self._callbacks:
+            self._bridge.network_monitor_stop()
+
+    def stop_monitoring(self) -> None:
+        """Stop all connectivity listeners and unregister the OS callback."""
+        had = bool(self._callbacks)
+        self._callbacks.clear()
+        if had:
+            self._bridge.network_monitor_stop()
 
     def _deliver_change(self, payload: dict[str, Any] | str) -> NetworkStatus:
         current = (

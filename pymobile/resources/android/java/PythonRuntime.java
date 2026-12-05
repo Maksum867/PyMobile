@@ -44,7 +44,7 @@ public class PythonRuntime {
         FAILED
     }
 
-    private static State state = State.IDLE;
+    private static volatile State state = State.IDLE;
 
     static {
         System.loadLibrary("pymobile");

@@ -463,6 +463,7 @@ class Widget:
     type_name: str = "Widget"
 
     __slots__ = (
+        "__weakref__",
         "id",
         "style",
         "_visible",

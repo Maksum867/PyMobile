@@ -83,10 +83,9 @@ it is green rather than when it is perfect — review is faster than a perfect
 patch written in the dark.
 
 New to the project *and* to Python? Read
-[TUTORIAL.md](TUTORIAL.md) first (fifteen minutes, no SDK) and
-[BEGINNER-MISTAKES.md](BEGINNER-MISTAKES.md) second. Every snippet in both is
+[BEGINNER-MISTAKES.md](BEGINNER-MISTAKES.md) first. Every snippet in it is
 checked by tests — the imports against the real package and the commands
-against the real CLI — so neither can quietly rot.
+against the real CLI — so it cannot quietly rot.
 
 ## First contribution in ten minutes
 
@@ -361,13 +360,17 @@ purpose must name the thing the user wrote, and say what to write instead:
   into the manifest only for `--debug` (`ManifestBuilder(debuggable=True)`),
   never by default, and must be part of `build_mode()` so the cache cannot
   hand a debug artifact to a release build.
-- The window lifecycle is a wire contract: `MainActivity.onDestroy` sends
-  `dispatchEvent("", "__lifecycle__", "stop")` and `onCreate` sends
-  `"resume"`; `App._lifecycle()` handles both. Do not add a new JNI entry point
-  for this — `libpymobile.so` ships prebuilt and rebuilding it needs an NDK, so
-  `dispatchEvent` (the one call every released bridge has) carries the event.
-  Anything queued behind a stop is dropped, and `App.save_state()` must stay
-  cheap: it runs on the UI thread during teardown.
+- The window lifecycle is a wire contract: `MainActivity.onSaveInstanceState`
+  sends `dispatchEvent("", "__lifecycle__", "save_state")`, `onStop` (with a
+  guarded fallback in `onDestroy`) sends `"stop"`, and `onCreate` / `onStart`
+  send `"resume"`; `App._lifecycle()` handles all phases idempotently. Do not
+  add a new JNI entry point for this — `libpymobile.so` ships prebuilt and
+  rebuilding it needs an NDK, so `dispatchEvent` (the one call every released
+  bridge has) carries the event. While the window is stopped, interactive
+  widget events are dropped while system events (`theme`, `locale`,
+  `orientation`, `deep_link`, `connectivity`, `background_task`, push, crash)
+  remain allowed; `App.save_state()` must stay cheap because it runs during
+  backgrounding and teardown.
 - `--bundle` builds the `.aab` from the same artifacts as the APK and verifies
   it with bundletool. A change to the manifest, the resource pipeline or the
   asset layout must be checked with a real `build --native --bundle` and

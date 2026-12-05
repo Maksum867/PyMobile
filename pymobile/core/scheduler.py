@@ -34,12 +34,13 @@ class TimerHandle:
     so ``cancel`` always reaches whichever timer is currently armed.
     """
 
-    __slots__ = ("_timer", "_cancelled", "_lock")
+    __slots__ = ("_timer", "_cancelled", "_lock", "_on_cancel")
 
-    def __init__(self) -> None:
+    def __init__(self, on_cancel: Callable[[TimerHandle], None] | None = None) -> None:
         self._timer: threading.Timer | None = None
         self._cancelled = False
         self._lock = threading.Lock()
+        self._on_cancel = on_cancel
 
     @property
     def cancelled(self) -> bool:
@@ -51,13 +52,24 @@ class TimerHandle:
         with self._lock:
             self._timer = timer
 
+    def _clear_timer(self) -> None:
+        """Release the finished timer reference (internal)."""
+        with self._lock:
+            self._timer = None
+            self._on_cancel = None
+
     def cancel(self) -> None:
         """Stop the job; further callbacks are suppressed."""
         with self._lock:
             self._cancelled = True
             timer = self._timer
+            self._timer = None
+            on_cancel = self._on_cancel
+            self._on_cancel = None
         if timer is not None:
             timer.cancel()
+        if on_cancel is not None:
+            on_cancel(self)
 
 
 class Scheduler:
@@ -74,16 +86,18 @@ class Scheduler:
             raise TypeError(f"delay_ms must be a number, got {type(delay_ms).__name__!r}")
         if delay_ms < 0:
             raise ValueError("delay_ms must be >= 0")
-        handle = TimerHandle()
+        handle = TimerHandle(on_cancel=self._forget)
 
         def run() -> None:
+            handle._clear_timer()
             self._forget(handle)
             if handle.cancelled:
                 return
             self._fire(callback)
 
+        self._track(handle)
         self._arm(handle, delay_ms, run)
-        return self._track(handle)
+        return handle
 
     def set_interval(
         self,
@@ -115,21 +129,26 @@ class Scheduler:
                 "use set_timeout(0, ...) for immediate execution, "
                 "interval must be at least 1ms to avoid tight loop"
             )
-        handle = TimerHandle()
+        handle = TimerHandle(on_cancel=self._forget)
         interval = interval_ms / 1000.0
 
         if not drift_correction:
 
             def repeat() -> None:
                 if handle.cancelled:
+                    handle._clear_timer()
+                    self._forget(handle)
                     return
                 self._fire(callback)
                 if handle.cancelled:
+                    handle._clear_timer()
+                    self._forget(handle)
                     return
                 self._arm(handle, interval_ms, repeat)
 
+            self._track(handle)
             self._arm(handle, interval_ms, repeat)
-            return self._track(handle)
+            return handle
 
         started = time.monotonic()
         tick = 0
@@ -137,9 +156,13 @@ class Scheduler:
         def repeat_corrected() -> None:
             nonlocal tick
             if handle.cancelled:
+                handle._clear_timer()
+                self._forget(handle)
                 return
             self._fire(callback)
             if handle.cancelled:
+                handle._clear_timer()
+                self._forget(handle)
                 return
             tick += 1
             deadline = started + tick * interval
@@ -153,8 +176,9 @@ class Scheduler:
                 delay = started + tick * interval - time.monotonic()
             self._arm_seconds(handle, max(0.0, delay), repeat_corrected)
 
+        self._track(handle)
         self._arm(handle, interval_ms, repeat_corrected)
-        return self._track(handle)
+        return handle
 
     def cancel_all(self) -> None:
         """Cancel every pending timer; called by :meth:`App.stop`."""

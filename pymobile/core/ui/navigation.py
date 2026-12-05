@@ -9,7 +9,7 @@ horizontal bar of tabs on the device.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .components import _deprecated_on_change, _parse_options
@@ -36,7 +36,7 @@ class BottomNavigation(Widget):
     """
 
     type_name = "BottomNavigation"
-    __slots__ = ("options", "_labels", "_value", "on_select")
+    __slots__ = ("options", "_labels", "_value", "_initial_value", "on_select")
 
     def __init__(
         self,
@@ -56,6 +56,7 @@ class BottomNavigation(Widget):
         self._labels = labels
         self.on_select = on_select or on_change
         self._value = value if value is not None else values[0]
+        self._initial_value = self._value
 
     @property
     def value(self) -> str:
@@ -93,6 +94,18 @@ class BottomNavigation(Widget):
     def set_value(self, value: str) -> None:
         """Generic setter used by the app's ``change`` event handler."""
         self.select(value)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed active tab across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": self._value}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore active tab silently without firing ``on_select``."""
+        value = state.get("value")
+        if isinstance(value, str) and value in self.options:
+            self._value = value
 
     def props(self) -> dict[str, Any]:
         """The serialised props: the tabs, their labels, the selection and the callback."""

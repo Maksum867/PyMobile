@@ -38,22 +38,23 @@ class _Registration:
     """One ``on()`` call. Identity matters: the same function subscribed twice
     is two registrations, and each Subscription cancels only its own."""
 
-    __slots__ = ("handler", "internal")
+    __slots__ = ("handler", "internal", "cancelled")
 
     def __init__(self, handler: Handler, *, internal: bool = False) -> None:
         self.handler = handler
         #: Framework plumbing (``data:changed``) rather than an application
         #: listener: still delivered, not counted by ``len(bus)``.
         self.internal = internal
+        self.cancelled = False
 
 
 @dataclass(slots=True)
 class Subscription:
     """Handle returned by :meth:`EventBus.on`; call :meth:`cancel` to detach."""
 
-    _bus: EventBus
+    _bus: EventBus | None
     _name: str
-    _handler: Handler
+    _handler: Handler | None
     active: bool = True
     _registration: _Registration | None = None
 
@@ -64,11 +65,18 @@ class Subscription:
         stay attached.
         """
         if self.active:
-            if self._registration is not None:
-                self._bus._remove(self._name, self._registration)
-            else:
-                self._bus.off(self._name, self._handler)
+            bus = self._bus
+            registration = self._registration
+            handler = self._handler
             self.active = False
+            self._bus = None
+            self._handler = None
+            self._registration = None
+            if bus is not None:
+                if registration is not None:
+                    bus._remove(self._name, registration)
+                elif handler is not None:
+                    bus.off(self._name, handler)
 
 
 class EventBus:
@@ -99,6 +107,7 @@ class EventBus:
 
     def _remove(self, name: str, registration: _Registration) -> None:
         with self._lock:
+            registration.cancelled = True
             handlers = self._handlers.get(name)
             if handlers and registration in handlers:
                 handlers.remove(registration)
@@ -122,22 +131,35 @@ class EventBus:
         with self._lock:
             if handler is None:
                 handlers = self._handlers.pop(name, None)
-                return len(handlers) if handlers else 0
+                if handlers:
+                    for registration in handlers:
+                        registration.cancelled = True
+                    return len(handlers)
+                return 0
             handlers = self._handlers.get(name)
             if not handlers:
                 return 0
-            before = len(handlers)
-            with_removed = [r for r in handlers if r.handler != handler]
-            if with_removed:
-                self._handlers[name] = with_removed
+            kept: list[_Registration] = []
+            removed = 0
+            for registration in handlers:
+                if registration.handler == handler:
+                    registration.cancelled = True
+                    removed += 1
+                else:
+                    kept.append(registration)
+            if kept:
+                self._handlers[name] = kept
             else:
                 del self._handlers[name]
-            return before - len(with_removed)
+            return removed
 
     def off_all(self, name: str) -> int:
         """Remove all handlers for ``name`` and return how many were removed."""
         with self._lock:
             handlers = self._handlers.pop(name, None)
+            if handlers:
+                for registration in handlers:
+                    registration.cancelled = True
         return len(handlers) if handlers else 0
 
     def emit(self, name: str, *, source: str | None = None, **data: Any) -> Event:
@@ -149,16 +171,21 @@ class EventBus:
     def dispatch(self, event: Event) -> None:
         """Deliver a pre-built event; handler errors are logged, never raised."""
         with self._lock:
-            handlers = tuple(r.handler for r in self._handlers.get(event.name, ()))
-        for handler in handlers:
+            registrations = tuple(self._handlers.get(event.name, ()))
+        for registration in registrations:
+            if registration.cancelled:
+                continue
             try:
-                handler(event)
+                registration.handler(event)
             except Exception:
                 _log.exception("handler for %r failed", event.name)
 
     def clear(self) -> None:
         """Drop every subscription."""
         with self._lock:
+            for registrations in self._handlers.values():
+                for registration in registrations:
+                    registration.cancelled = True
             self._handlers.clear()
 
     def __contains__(self, name: object) -> bool:

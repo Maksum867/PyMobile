@@ -476,7 +476,7 @@ class TabView(_Pattern):
     A builder creates fresh content; keep its data outside the builder.
     """
 
-    __slots__ = ("_tabs", "_labels", "_value", "on_select")
+    __slots__ = ("_tabs", "_labels", "_value", "_initial_value", "on_select")
 
     def __init__(
         self,
@@ -506,6 +506,7 @@ class TabView(_Pattern):
         self._value = next(iter(tabs)) if value is None else value
         if self._value not in self._tabs:
             raise ValueError("selected tab is not a known key")
+        self._initial_value = self._value
         self.on_select = on_select
         self._rebuild(notify=False)
 
@@ -579,6 +580,22 @@ class TabView(_Pattern):
         if self.enabled:
             self.select(value)
 
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed active tab key across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": self._value}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore active tab silently without firing ``on_select``."""
+        key = state.get("value")
+        if isinstance(key, str) and key in self._tabs and key != self._value:
+            page = self._content(key)
+            if page.parent is not None and page.parent is not self:
+                return
+            self._value = key
+            self._rebuild(content=page, notify=False)
+
     def to_dict(self) -> WidgetNode:
         # Recolor kept tab headers without recreating the content/state.
         """The serialised tab view: the label row, then the open page."""
@@ -605,7 +622,7 @@ Tabs = TabView
 class ExpansionPanel(_Pattern):
     """An expandable section with an optional native fade/scale transition."""
 
-    __slots__ = ("title", "_expanded", "on_toggle", "_header", "_content")
+    __slots__ = ("title", "_expanded", "_initial_expanded", "on_toggle", "_header", "_content")
 
     def __init__(
         self,
@@ -619,6 +636,7 @@ class ExpansionPanel(_Pattern):
     ) -> None:
         super().__init__(spacing=8, **kwargs)
         self.title, self._expanded, self.on_toggle = str(title), bool(expanded), on_toggle
+        self._initial_expanded = self._expanded
         if not isinstance(animated, bool):
             raise TypeError("animated must be a bool")
         self._header = Button("", on_press=self.toggle, id=f"{self.id}:header")
@@ -662,6 +680,19 @@ class ExpansionPanel(_Pattern):
         """Flip the panel between open and closed."""
         if self.enabled:
             self.set_expanded(not self.expanded)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry expansion state changes across rebuilds."""
+        if self._expanded == self._initial_expanded:
+            return {}
+        return {"expanded": self._expanded}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore expanded state silently without firing ``on_toggle``."""
+        expanded = state.get("expanded")
+        if isinstance(expanded, bool) and expanded != self._expanded:
+            self._expanded = expanded
+            self._sync()
 
     def to_dict(self) -> WidgetNode:
         """The serialised panel, with its title updated to the open state."""
@@ -785,7 +816,7 @@ class Skeleton(_Pattern):
 class MultiSelect(_Pattern):
     """Filter chips with stable keys and an optional selection limit."""
 
-    __slots__ = ("_options", "_value", "maximum_selected", "on_change", "_chips")
+    __slots__ = ("_options", "_value", "_initial_value", "maximum_selected", "on_change", "_chips")
 
     def __init__(
         self,
@@ -811,6 +842,7 @@ class MultiSelect(_Pattern):
         self._options = {key: str(label) for key, label in values.items()}
         self.maximum_selected, self.on_change = maximum_selected, on_change
         self._value = self._normalise(value)
+        self._initial_value = self._value
         self._chips = {
             key: Chip(
                 label,
@@ -852,6 +884,27 @@ class MultiSelect(_Pattern):
             self.invalidate()
             if self.on_change is not None and not in_build_scope():
                 self.on_change(new)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry selected chip keys across rebuilds when changed."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": list(self._value)}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore selected chip keys silently without firing ``on_change``."""
+        raw = state.get("value")
+        if isinstance(raw, list) and all(isinstance(k, str) for k in raw):
+            try:
+                valid = [k for k in raw if k in self._options]
+                if self.maximum_selected is not None:
+                    valid = valid[: self.maximum_selected]
+                new = self._normalise(valid)
+            except (TypeError, ValueError):
+                return
+            self._value = new
+            for key, chip in self._chips.items():
+                chip._selected = key in new
 
     def toggle(self, key: str) -> None:
         """Select the option ``key`` if it is not selected, otherwise deselect it."""
@@ -1117,7 +1170,15 @@ class DateRangePicker(_Pattern):
     a completed range starts another one. Reversed programmatic ranges fail.
     """
 
-    __slots__ = ("calendar", "_value", "on_change", "_summary", "empty_text", "clear_label")
+    __slots__ = (
+        "calendar",
+        "_value",
+        "_initial_value",
+        "on_change",
+        "_summary",
+        "empty_text",
+        "clear_label",
+    )
 
     def __init__(
         self,
@@ -1150,6 +1211,7 @@ class DateRangePicker(_Pattern):
             id=f"{self.id}:calendar",
         )
         self._value = self._normalise((start, end))
+        self._initial_value = self._value
         self._summary = Label("", id=f"{self.id}:summary")
         self._sync()
         self._replace(
@@ -1219,6 +1281,28 @@ class DateRangePicker(_Pattern):
             self.invalidate()
             if self.on_change is not None and not in_build_scope():
                 self.on_change(new)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed date range across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": [self._value[0], self._value[1]]}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore date range silently without firing ``on_change``."""
+        raw = state.get("value")
+        if (
+            isinstance(raw, (list, tuple))
+            and len(raw) == 2
+            and all(isinstance(item, str) for item in raw)
+        ):
+            try:
+                new = self._normalise(raw)
+            except (TypeError, ValueError):
+                return
+            if new != self._value:
+                self._value = new
+                self._sync()
 
     def select_date(self, value: str) -> None:
         """Add an ISO date to the range, which closes it once it has two ends."""
@@ -1453,7 +1537,7 @@ class Pagination(_Pattern):
     page changes, from a tap or from :meth:`select`.
     """
 
-    __slots__ = ("total_pages", "current", "siblings", "on_change")
+    __slots__ = ("total_pages", "current", "_initial_current", "siblings", "on_change")
 
     def __init__(
         self,
@@ -1476,6 +1560,7 @@ class Pagination(_Pattern):
             raise ValueError(f"current must be between 1 and {total_pages}, got {current!r}")
         super().__init__(**kwargs)
         self.total_pages, self.current, self.siblings = total_pages, current, siblings
+        self._initial_current = current
         self.on_change = on_change
         self._rebuild(notify=False)
 
@@ -1549,6 +1634,24 @@ class Pagination(_Pattern):
         self._rebuild()
         if self.on_change is not None and not in_build_scope():
             self.on_change(page)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed page number across rebuilds."""
+        if self.current == self._initial_current:
+            return {}
+        return {"current": self.current}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore page number silently without firing ``on_change``."""
+        page = state.get("current")
+        if (
+            isinstance(page, int)
+            and not isinstance(page, bool)
+            and 1 <= page <= self.total_pages
+            and page != self.current
+        ):
+            self.current = page
+            self._rebuild(notify=False)
 
     def next(self) -> None:
         """Go to the next page, if there is one."""
@@ -1633,7 +1736,7 @@ class ColorPicker(_Pattern):
     :meth:`select` changes it. Colours are returned in upper case.
     """
 
-    __slots__ = ("colors", "on_change", "_value", "_swatch_size")
+    __slots__ = ("colors", "on_change", "_value", "_initial_value", "_swatch_size")
 
     def __init__(
         self,
@@ -1657,6 +1760,7 @@ class ColorPicker(_Pattern):
         super().__init__(**kwargs)
         self.colors, self.on_change, self._swatch_size = names, on_change, swatch_size
         self._value = chosen
+        self._initial_value = chosen
         self._rebuild(notify=False)
 
     @property
@@ -1711,3 +1815,21 @@ class ColorPicker(_Pattern):
         self._rebuild()
         if self.on_change is not None and not in_build_scope():
             self.on_change(name)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed colour swatch selection across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": self._value}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore selected colour silently without firing ``on_change``."""
+        raw = state.get("value")
+        if isinstance(raw, str):
+            try:
+                name = _hex_color(raw, "color")
+            except ValueError:
+                return
+            if name in self.colors and name != self._value:
+                self._value = name
+                self._rebuild(notify=False)

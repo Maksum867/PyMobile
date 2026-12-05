@@ -8,7 +8,10 @@ say "copied" in a snackbar without copying anything.
 
 from __future__ import annotations
 
+import mimetypes
 import re
+from collections.abc import Sequence
+from pathlib import Path
 from urllib.parse import quote
 
 from ..bridge import Bridge, get_bridge
@@ -69,6 +72,55 @@ class Share:
         if not body:
             raise ValueError("nothing to share: text is empty")
         return bool(self._bridge.share(body, "", subject.strip()))
+
+    def file(
+        self,
+        path: str | Path,
+        *,
+        mime_type: str = "",
+        text: str = "",
+        subject: str = "",
+    ) -> bool:
+        """Share a single local file via the system share sheet."""
+        return self.files([path], mime_type=mime_type, text=text, subject=subject)
+
+    def files(
+        self,
+        paths: Sequence[str | Path],
+        *,
+        mime_type: str = "",
+        text: str = "",
+        subject: str = "",
+    ) -> bool:
+        """Share one or more local files via the system share sheet.
+
+        On Android files are exposed through ``PyMobileFileProvider`` using
+        temporary ``content://`` read permissions (no ``FileUriExposedException``).
+        """
+        if isinstance(paths, (str, Path)):
+            raise TypeError("paths must be a sequence of file paths; use file() for one file")
+        resolved: list[str] = []
+        for item in paths:
+            p = Path(item)
+            if not str(item).strip():
+                raise ValueError("file path must not be empty")
+            if not p.is_file():
+                raise FileNotFoundError(f"cannot share missing file: {p}")
+            resolved.append(str(p.resolve()))
+        if not resolved:
+            raise ValueError("nothing to share: paths is empty")
+        mime = mime_type.strip()
+        if not mime and len(resolved) == 1:
+            guessed, _ = mimetypes.guess_type(resolved[0])
+            mime = guessed or "application/octet-stream"
+        return bool(
+            self._bridge.share_files(
+                resolved,
+                mime_type=mime,
+                text=text.strip(),
+                subject=subject.strip(),
+            )
+        )
 
     def copy(self, text: str) -> bool:
         """Put ``text`` on the system clipboard; ``True`` when it stuck."""

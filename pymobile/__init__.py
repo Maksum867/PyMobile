@@ -18,12 +18,18 @@ Build it with ``pymobile build``.
 
 from __future__ import annotations
 
-__version__ = "0.16.0"
+__version__ = "0.16.1"
 __author__ = "MAKSYM KHLYSTUN"
 __license__ = "MIT"
 
 from .core.api import (
     DEVICE_API_CATALOG,
+    MIN_PERIODIC_INTERVAL_S,
+    AppSettings,
+    BackgroundTask,
+    BackgroundTaskConstraints,
+    BackgroundTaskEvent,
+    BackgroundTasks,
     BatteryInfo,
     BiometricResult,
     Biometrics,
@@ -72,6 +78,7 @@ from .core.api import (
     SensorReading,
     Sensors,
     SensorType,
+    SettingsSection,
     Share,
     Storage,
     Vibration,
@@ -318,6 +325,12 @@ __all__ = [
     "is_ios",
     # android apis
     "DEVICE_API_CATALOG",
+    "MIN_PERIODIC_INTERVAL_S",
+    "AppSettings",
+    "BackgroundTask",
+    "BackgroundTaskConstraints",
+    "BackgroundTaskEvent",
+    "BackgroundTasks",
     "BatteryInfo",
     "BiometricResult",
     "BiometricStatus",
@@ -361,6 +374,7 @@ __all__ = [
     "SensorReading",
     "SensorType",
     "Sensors",
+    "SettingsSection",
     "Vibration",
     "VideoResult",
     "Share",

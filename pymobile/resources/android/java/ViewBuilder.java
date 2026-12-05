@@ -994,7 +994,7 @@ final class ViewBuilder {
     }
 
     /** Inverse colours: a dark bar on a light theme and a light bar on a dark one. */
-    void styleSnackbar() {
-        overlays.styleSnackbar();
-    }
+    void styleSnackbar() { overlays.styleSnackbar(); }
+
+    void dispose() { overlays.dispose(); }
 }

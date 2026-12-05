@@ -109,6 +109,12 @@ for a safer channel before sending sensitive material.
   handling of sensitive data.
 - Avoid `--no-ssl` for apps that need HTTPS: it removes the SSL libraries and CA
   bundle from the APK. Request only the permissions your app actually needs.
+- Generated manifests declare two non-exported framework components:
+  `PyMobileFileProvider` (`${package}.pymobile.fileprovider`,
+  `grantUriPermissions="true"`), which canonicalises every path and serves only
+  files inside the app's private `cache/` and `files/` roots using temporary
+  URI grants, and `PyMobileBackgroundJobService` (guarded by
+  `android.permission.BIND_JOB_SERVICE`).
 
 ## Browser preview exposure
 

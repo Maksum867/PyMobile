@@ -3,6 +3,171 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project uses [semantic versioning](https://semver.org/).
 
+## [0.16.1] — 2026-12-05
+
+### Added
+
+- **OS-scheduled background tasks (`BackgroundTasks`):**
+  `app.background_tasks` (`pymobile/core/api/background_tasks.py`, top-level
+  exports `BackgroundTasks`, `BackgroundTask`, `BackgroundTaskConstraints`,
+  `BackgroundTaskEvent`, `MIN_PERIODIC_INTERVAL_S`, added to
+  `DEVICE_API_CATALOG`) with `schedule_once()`, `schedule_periodic()`
+  (enforcing Android's 900 s / 15 min minimum), `cancel()`, `cancel_all()`,
+  `list_scheduled()`, `on_task()`, and `drain_pending()`. Backed on Android by
+  `PyMobileBackgroundJobService` (`JobScheduler`, API 24+, zero external
+  dependencies) and declared in `AndroidManifest.xml` with
+  `android.permission.BIND_JOB_SERVICE` (`exported="false"`).
+- **System app settings (`AppSettings`):**
+  `app.app_settings` (`pymobile/core/api/app_settings.py`, top-level exports
+  `AppSettings`, `SettingsSection`, added to `DEVICE_API_CATALOG`) exposing
+  `open()`, `open_notifications()`, `open_location()`, `open_bluetooth()`,
+  `open_wifi()`, `open_nfc()`, `open_security()`,
+  `open_battery_optimization()`, `open_display()`, `open_sound()`, and
+  `notifications_enabled()`. Backed by `AppSettingsService.java`.
+- **File sharing & Storage Access Framework (SAF) document APIs:**
+  - `Share.file()` / `Share.files()` and `app.share_file()` /
+    `app.share_files()` with MIME auto-detection and multi-file sharing via
+    `ACTION_SEND` / `ACTION_SEND_MULTIPLE`, `ClipData`, and
+    `FLAG_GRANT_READ_URI_PERMISSION`.
+  - `app.save_file()` (`ACTION_CREATE_DOCUMENT`) and `app.pick_directory()`
+    (`ACTION_OPEN_DOCUMENT_TREE` with persistable URI permission when granted),
+    backed by `FileShareService.java`.
+  - Pure-framework `PyMobileFileProvider` (`ContentProvider`, declared in
+    `AndroidManifest.xml` as `${package}.pymobile.fileprovider`,
+    `exported="false"`, `grantUriPermissions="true"`) exposing `cache/` and
+    `files/` with canonical path-traversal checks to avoid
+    `FileUriExposedException` without AndroidX.
+- **Orientation tracking:** `app.orientation` and deduplicated
+  `app:orientation` event (`"portrait"` / `"landscape"`).
+- **Android 12–14 permissions & proximity sensor:** added `READ_MEDIA_VIDEO`,
+  `READ_MEDIA_AUDIO`, `READ_MEDIA_VISUAL_USER_SELECTED`,
+  `BLUETOOTH_ADVERTISE`, `RECEIVE_BOOT_COMPLETED`, `SCHEDULE_EXACT_ALARM`, and
+  `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` to `Permission`, plus
+  `SensorType.PROXIMITY`.
+- **Regression test suites:** `test_lifecycle_navigation_and_leaks.py` (21
+  tests) and `test_mobile_apis_complete.py` (10 tests).
+
+### Changed
+
+- **Replaced Android Java service stubs with real SDK implementations** (API
+  24–36, compiled into the bundled `classes.dex` and verified with `javac`,
+  `d8`, `aapt2 link`, and `dexdump`; on-device physical testing still pending):
+  - `CameraService.java`: real `startActivityForResult` capture with
+    `MediaStore.EXTRA_OUTPUT` (`PyMobileFileProvider` `content://` URI), JPEG
+    quality / dimensions / `saveTo`, thumbnail fallback, and
+    `MediaMetadataRetriever` video duration.
+  - `BleService.java`: real `BluetoothLeScanner` (`ScanFilter`/`ScanCallback`,
+    streaming `"ble_scan"` events) and `BluetoothGatt` (`connectGatt`,
+    `discoverServices`, API 33+ and legacy characteristic read/write, Base64).
+  - `NfcService.java`: real `NfcAdapter.enableReaderMode()` (NFC A/B/F/V and
+    Barcode), UID/tech/NDEF `RTD_TEXT` decoding, `Ndef`/`NdefFormatable` text
+    writing, foreground `startListening()`/`stopListening()`, auto-pause in
+    `onPause()`, and auto-resume in `onResume()`.
+  - `DeviceExtrasService.java`: real `ContactsContract` contacts query,
+    `CalendarContract.Instances`/`Events` listing and event insertion,
+    continuous `SensorEventListener` streaming (`startSensor`/`stopSensor`),
+    `ConnectivityManager.registerDefaultNetworkCallback()` live network
+    monitoring (`isActiveNetworkMetered()`), and real
+    `PowerManager.isPowerSaveMode()` in `batteryInfo()`.
+- **Hardened existing Android services & bridge:**
+  - `LocationService.java`: `getCurrent()` performs active live fixes via
+    `getCurrentLocation()` (API 30+) / `requestSingleUpdate()` (API 24–29) with
+    fresh-cache check (<= 30 s) and provider fallbacks; `isEnabled()` uses
+    `isLocationEnabled()` (API 28+); caches `applicationContext` so
+    `stopUpdates()` succeeds after Activity teardown.
+  - `PyMobileForegroundService.java`: caches `applicationContext` for
+    background `update()`/`stop()`, removes notification with
+    `STOP_FOREGROUND_REMOVE` in `onDestroy()`, and adds tap-to-open
+    `PendingIntent`.
+  - `BiometricService.java`: uses `setAllowedAuthenticators` /
+    `canAuthenticate(BIOMETRIC_STRONG | BIOMETRIC_WEAK)` on API 30+ and tracks
+    `CancellationSignal` with `cancelPending()`.
+  - `Connectivity.on_change()` and `NfcManager.on_tag()` automatically start
+    and stop native monitoring as listeners attach/detach (and on `app.stop()`).
+  - `AndroidBridge._invoke_service_rpc()`: extended interactive RPC timeouts
+    (185 s for camera/SAF pickers, 90 s for biometrics/NFC/location fixes).
+  - `pymobile/core/net/http.py`: `_ssl_context()` checks `SSL_CERT_FILE` and
+    falls back to Android system CA directories
+    (`/apex/com.android.conscrypt/cacerts`, `/system/etc/security/cacerts`)
+    when `certifi` is absent.
+- Rebuilt `pymobile/resources/android/prebuilt/arm64-v8a/classes.dex` and
+  updated `classes.sources.json` with all updated framework and service
+  classes.
+
+### Fixed
+
+- **Lifecycle, state restoration & window teardown:**
+  - `MainActivity.java`: added `onStart()`, `onStop()`, and
+    `onSaveInstanceState()` (`"save_state"` flush for pre-API-28 Android);
+    resettable `volatile resumedLatch`; `isWindowGone()` guards on
+    `renderTree()`, `postPlaceholder()`, and `restoreEditTextFocus()`;
+    `syncSystemThemeIfChanged()` on start/resume; `settleActiveTransitions()`
+    and `"orientation"` dispatch on rotation/resize; `"deep_link"` forwarding
+    in `onNewIntent()`; `scrollSerials.clear()` on screen change; full teardown
+    in `onDestroy()` (`ui.removeCallbacksAndMessages(null)`, animation cancel,
+    `builder.dispose()`, cancelling pending permissions/pickers/camera/SAF/NFC/
+    biometrics, and guarded `stopForRecreate()`).
+  - `PythonRuntime.java`: marked `state` as `volatile`.
+  - `ViewBuilder.java` / `ViewOverlays.java`: added `dispose()` to dismiss open
+    dialogs (`WindowLeaked` prevention), cancel `headerAnimator`, recycle
+    `VelocityTracker`, and clear side tables while keeping `ViewBuilder.java`
+    within the 1000-line size guard.
+  - `App` (`pymobile/core/app.py`): loads saved widget state before the first
+    frame and `on_mount()`, restores multi-screen stacks with screen-class
+    verification, clears stale saved state when edited fields revert to
+    defaults, clears pending deeper snapshots when replacing/resetting the root
+    screen from any depth, deduplicates `"stop"`/`"destroy"` and `"resume"`,
+    skips bridge renders while stopped, preserves state during
+    `notify_data_changed()`, and allows non-interactive system events
+    (`theme`, `locale`, `orientation`, `insets`, `deep_link`, `fcm_*`,
+    `connectivity`, `background_task`, `anr`, `native_crash`) while blocking
+    interactive events in the background and dropping all events after `stop()`.
+  - Silent `restore_state()` (no spurious `on_change`/`on_toggle`/`on_select`
+    callbacks) and `_initial_*` divergence tracking (persisting cleared
+    prefilled fields and `True -> False` toggles) across 25 interactive
+    widgets (`TextInput`, `Switch`, `Checkbox`, `Slider`, `RatingBar`,
+    `Dropdown`, `Chip`, `Stepper`, `SearchBar`, `RadioButton`, `RadioGroup`,
+    `SegmentedButtons`, `RangeSlider`, `PageView`, `BottomNavigation`,
+    `DatePicker`, `TimePicker`, `TagInput`, `SignaturePad`, `TabView`,
+    `ExpansionPanel`, `MultiSelect`, `DateRangePicker`, `Pagination`,
+    `ColorPicker`).
+- **Navigation stability (`pymobile/core/ui/screen.py`):** rollback on
+  exceptions in `on_hide()`/`on_mount()`, re-entrancy guards so redirects in
+  `on_mount()` skip stale `on_show()`, clean detachment and tree snapshot
+  preservation when covered screens are rebuilt, and safe re-pushing of popped
+  screens.
+- **Memory leaks & stale event handlers:**
+  - `Scheduler`: immediately removes cancelled timers from `_handles` and
+    releases `_timer` references.
+  - `EventBus`: skips handlers cancelled mid-dispatch (`cancel()`/`off()`/
+    `clear()`) and clears references on `Subscription.cancel()`.
+  - `Widget` / `Value` / `Computed` / `RateLimited`: added `__weakref__` slot,
+    weakref widget bindings with auto-unsubscribe, cleared `_sources` on
+    `Computed._recompute()` plus `Computed.dispose()`, and upstream unsubscribe
+    in `RateLimited.cancel()`.
+  - `Countdown`: stops timers when detached or unmounted.
+  - `AndroidBridge`: drops late RPC replies for expired calls; `JNIBridge` uses
+    a live `@property _activity`; `BleManager.stop_scan()` clears scan
+    callbacks; `App.stop()` drops late UI callbacks and releases device service
+    listeners.
+- **DeviceServices / MediaServices Android compatibility:**
+  - `DeviceServices.hasPermission()` handles version-gated permissions
+    (`POST_NOTIFICATIONS` on API < 33; `BLUETOOTH_SCAN`/`CONNECT`/`ADVERTISE`
+    on API < 31).
+  - `DeviceServices.copyToClipboard()` and `clipboardText()` dispatch onto the
+    main `Looper` to avoid `Looper.prepare()` crashes from the Python thread on
+    Android 7–11.
+  - `DeviceServices.share()` no longer passes a plain `String` in
+    `Intent.EXTRA_STREAM`.
+  - `MediaServices.Recorder` uses `new MediaRecorder(context)` on API 31+.
+- **Fresh-clone test compatibility:** added `pytest.importorskip("segno")` to
+  `test_qr_decodes_with_opencv` so the test suite passes without the optional
+  `qr` extra installed.
+
+### Removed
+
+- Removed the standalone tutorial guide and all references to it across the repository.
+
 ## [0.16.0] — 2026-11-28
 
 ### Added
@@ -78,11 +243,9 @@ the project uses [semantic versioning](https://semver.org/).
   packages both. Before, only the first was built and the second was silently
   dropped, so the same file could not run on an emulator; the build now says
   what it put in and how much bigger that made it.
-- **A tutorial and a beginner page:** `docs/TUTORIAL.md` goes from an empty
-  project to an installable APK in fifteen minutes, ending with a working note
-  list, and `docs/BEGINNER-MISTAKES.md` covers the five mistakes everyone makes
-  first. Both are checked by tests, so a renamed widget breaks CI instead of a
-  newcomer's first hour.
+- **A beginner page:** `docs/BEGINNER-MISTAKES.md` covers the five mistakes
+  everyone makes first and is checked by tests, so a renamed widget breaks CI
+  instead of a newcomer's first hour.
 - **Android in CI:** every push now builds a signed APK and an `.aab`, validates
   the bundle with bundletool and asserts the manifest declares
   `targetSdkVersion="36"` and `supportsRtl`. A change to the Java renderer, the
