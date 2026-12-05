@@ -27,6 +27,7 @@ subscription that returns its own unsubscribe call.
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -59,7 +60,8 @@ class _Trackable:
 
     def _notify(self) -> None:
         for dependent in list(self._dependents):
-            dependent()
+            if any(existing is dependent for existing in self._dependents):
+                dependent()
 
     def _depend(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Register ``callback``; the returned call removes it again.
@@ -204,19 +206,36 @@ class Value(_Trackable, Generic[T]):
         Returns ``self`` so bindings can be chained.
         """
 
+        unsubscribe_box: list[Callable[[], None]] = []
+
+        def _drop(_ref: Any = None) -> None:
+            if unsubscribe_box:
+                unsubscribe_box.pop()()
+
+        try:
+            widget_ref: Callable[[], Any] = weakref.ref(widget, _drop)
+        except TypeError:
+            # Non-weakrefable custom objects (e.g. slotted test doubles).
+            def widget_ref() -> Any:
+                return widget
+
         def apply(value: T) -> None:
+            target = widget_ref()
+            if target is None:
+                _drop()
+                return
             try:
-                setattr(widget, attribute, transform(value) if transform else value)
+                setattr(target, attribute, transform(value) if transform else value)
             except Exception:  # pragma: no cover - a bad binding must not crash a click
                 _log.exception(
                     "binding %r to %s.%s failed",
                     self._name or "value",
-                    type(widget).__name__,
+                    type(target).__name__,
                     attribute,
                 )
 
         apply(self._value)
-        self.subscribe(apply)
+        unsubscribe_box.append(self.subscribe(apply))
         return self
 
     def bind_get(
@@ -273,7 +292,7 @@ class RateLimited(Value[T]):
     the source: it is an output, not a second input.
     """
 
-    __slots__ = ("_source", "_delay_ms", "_mode", "_timer")
+    __slots__ = ("_source", "_delay_ms", "_mode", "_timer", "_unsubscribe", "_cancelled")
 
     def __init__(self, source: Value[T], delay_ms: int, mode: str) -> None:
         if not isinstance(delay_ms, (int, float)) or isinstance(delay_ms, bool):
@@ -287,7 +306,8 @@ class RateLimited(Value[T]):
         self._delay_ms = delay_ms
         self._mode = mode
         self._timer: Any = None
-        source.subscribe(self._changed)
+        self._cancelled = False
+        self._unsubscribe: Callable[[], None] | None = source.subscribe(self._changed)
 
     def _app(self) -> Any:
         """The running application, or ``None`` when there is none."""
@@ -303,6 +323,8 @@ class RateLimited(Value[T]):
             return None
 
     def _changed(self, value: T) -> None:
+        if self._cancelled:
+            return
         app = self._app()
         if app is None:
             # No application (a unit test, a script): there is no event loop to
@@ -312,7 +334,13 @@ class RateLimited(Value[T]):
         if self._mode == DEBOUNCE:
             if self._timer is not None:
                 self._timer.cancel()
-            self._timer = app.set_timeout(self._delay_ms, lambda: self.set(value))
+
+            def _publish() -> None:
+                self._timer = None
+                if not self._cancelled:
+                    self.set(value)
+
+            self._timer = app.set_timeout(self._delay_ms, _publish)
             return
         # throttle: publish now, then hold for the interval
         if self._timer is not None and not self._timer.cancelled:
@@ -322,6 +350,11 @@ class RateLimited(Value[T]):
 
     def cancel(self) -> None:
         """Stop following the source and drop any pending publish."""
+        self._cancelled = True
+        if self._unsubscribe is not None:
+            unsubscribe = self._unsubscribe
+            self._unsubscribe = None
+            unsubscribe()
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -376,7 +409,9 @@ class Computed(_Trackable, Generic[T]):
             self._recomputing = False
 
     def _recompute(self) -> T:
-        for _source, unsubscribe in self._sources:
+        previous_sources = self._sources
+        self._sources = []
+        for _source, unsubscribe in previous_sources:
             unsubscribe()
         collected: list[_Trackable] = []
         with _collecting(collected):
@@ -386,6 +421,14 @@ class Computed(_Trackable, Generic[T]):
         self._dirty = False
         self._value = value
         return value
+
+    def dispose(self) -> None:
+        """Detach from every upstream source so this derived value stops updating."""
+        previous_sources = self._sources
+        self._sources = []
+        for _source, unsubscribe in previous_sources:
+            unsubscribe()
+        self._dependents.clear()
 
     @property
     def value(self) -> T:
@@ -416,19 +459,36 @@ class Computed(_Trackable, Generic[T]):
     ) -> Computed[T]:
         """Write the derived value into a widget now and on every recompute."""
 
+        unsubscribe_box: list[Callable[[], None]] = []
+
+        def _drop(_ref: Any = None) -> None:
+            if unsubscribe_box:
+                unsubscribe_box.pop()()
+
+        try:
+            widget_ref: Callable[[], Any] = weakref.ref(widget, _drop)
+        except TypeError:
+
+            def widget_ref() -> Any:
+                return widget
+
         def apply() -> None:
+            target = widget_ref()
+            if target is None:
+                _drop()
+                return
             try:
                 value = self.value
-                setattr(widget, attribute, transform(value) if transform else value)
+                setattr(target, attribute, transform(value) if transform else value)
             except Exception:  # pragma: no cover - a bad binding must not crash a click
                 _log.exception(
                     "binding a computed value to %s.%s failed",
-                    type(widget).__name__,
+                    type(target).__name__,
                     attribute,
                 )
 
         apply()
-        self._depend(apply)
+        unsubscribe_box.append(self._depend(apply))
         return self
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid

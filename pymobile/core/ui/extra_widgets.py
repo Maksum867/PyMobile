@@ -14,7 +14,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from typing import Any
 
@@ -184,6 +184,7 @@ class TagInput(Column):
             text = _normalise_tag(tag)
             if text and text not in self.tags and (max_tags is None or len(self._chips) < max_tags):
                 self._insert(text)
+        self._initial_tags: tuple[str, ...] = self.tags
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -219,6 +220,36 @@ class TagInput(Column):
             self._chip_row.remove(chip)
         self._chips.clear()
         self._changed()
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry added/removed tags (and unsaved draft input) across rebuilds."""
+        state: dict[str, Any] = {}
+        current = self.tags
+        if current != self._initial_tags:
+            state["tags"] = list(current)
+        if self._input.value:
+            state["draft"] = self._input.value
+        return state
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore tags and draft input silently without firing ``on_change``."""
+        tags = state.get("tags")
+        if isinstance(tags, list) and all(isinstance(item, str) for item in tags):
+            for _, chip in self._chips:
+                self._chip_row.remove(chip)
+            self._chips.clear()
+            for tag in tags:
+                text = _normalise_tag(tag)
+                if (
+                    text
+                    and text not in self.tags
+                    and (self.max_tags is None or len(self._chips) < self.max_tags)
+                ):
+                    self._insert(text)
+        draft = state.get("draft")
+        if isinstance(draft, str) and draft != self._input._value:
+            self._input._value = draft
+            self._input._revision += 1
 
     def _insert(self, text: str) -> None:
         chip = Chip(f"{text} x", on_press=partial(self.remove_tag, text))
@@ -322,6 +353,11 @@ class Countdown(Label):
     def _tick(self) -> None:
         if self._job is None:
             return  # stopped after the tick was queued
+        if self.screen is None:
+            # Widget was detached (screen popped or replaced by a rebuild):
+            # release the repeating timer instead of ticking forever.
+            self.stop()
+            return
         left = self.remaining
         if left > 0:
             self.text = _format_countdown(left)
@@ -331,6 +367,10 @@ class Countdown(Label):
         self.text = _format_countdown(0)
         if self.on_finish is not None:
             self.on_finish()
+
+    def _on_screen_unmount(self) -> None:
+        """Stop background ticks immediately when the owning screen unmounts."""
+        self.stop()
 
 
 # -- MarkdownText -------------------------------------------------------------
@@ -527,6 +567,22 @@ class SignaturePad(Widget):
         self._strokes = _parse_strokes(raw)
         if self.on_change is not None:
             self.on_change(self.strokes)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry drawn strokes across rebuilds (JSON-serialisable lists)."""
+        if not self._strokes:
+            return {}
+        return {"strokes": [[[x, y] for x, y in stroke] for stroke in self._strokes]}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore drawn strokes silently without firing ``on_change``."""
+        raw = state.get("strokes")
+        if isinstance(raw, list):
+            try:
+                self._strokes = _parse_strokes(raw)
+                self._revision += 1
+            except (TypeError, ValueError):
+                pass
 
 
 register_widget_type("SignaturePad", android=True, web=False, gui=False, ascii=True)

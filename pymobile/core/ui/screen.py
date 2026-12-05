@@ -106,6 +106,10 @@ class Screen:
         self._subscriptions: list[Subscription] = []
         self._jobs: list[JobHandle] = []
         self._job_generation = 0
+        #: Saved interactive widget state waiting for the next ``build()``
+        #: (populated when a screen is detached across ``pop()`` or
+        #: ``data:changed``, or by ``App.restore_state()`` before first draw).
+        self._pending_restore: dict[str, dict[str, Any]] | None = None
 
     @property
     def app(self) -> App:
@@ -228,6 +232,10 @@ class Screen:
             self._root = root
             _adopt(root)
             self._name_widgets()
+            pending = self._pending_restore
+            if pending:
+                self._pending_restore = None
+                self._restore_state(pending)
         return self._root
 
     def _resolve_title(self) -> None:
@@ -350,7 +358,7 @@ class Screen:
         no snapshot at all.
         """
         if self._root is None:
-            return {}
+            return dict(self._pending_restore) if self._pending_restore else {}
         snapshot: dict[str, dict[str, Any]] = {}
         for node in self._root.walk():
             try:
@@ -375,7 +383,19 @@ class Screen:
             except Exception:  # pragma: no cover - a user widget must not break a rebuild
                 _log.exception("restoring the state of %s failed", node.id)
 
-    def _detach_tree(self) -> None:
+    def _stop_widget_work(self) -> None:
+        """Stop widget-owned background work (e.g. Countdown timers) on unmount."""
+        if self._root is None:
+            return
+        for node in self._root.walk():
+            stop_hook = getattr(node, "_on_screen_unmount", None)
+            if callable(stop_hook):
+                try:
+                    stop_hook()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    _log.exception("unmount cleanup of %s failed", node.id)
+
+    def _detach_tree(self, *, preserve_state: bool = False) -> None:
         """Release the built tree so ``build()`` can attach its widgets again.
 
         Every widget in the retired tree loses both its screen link and its
@@ -384,12 +404,19 @@ class Screen:
         in the *next* ``build()``: without it ``Container.add()`` sees the old
         parent and raises :class:`~pymobile.errors.WidgetParentError`.
 
-        Public behaviour is exposed through :meth:`rebuild` and
-        :meth:`refresh`; the framework also calls it when a ``data:changed``
-        event marks a screen below the visible one for a rebuild.
+        When ``preserve_state=True``, interactive widget values are snapshotted
+        into ``_pending_restore`` before detaching so the next ``build()``
+        restores unsaved edits automatically (for example across ``pop()`` or
+        ``notify_data_changed()``).
         """
         if self._root is None:
             return
+        if preserve_state:
+            snapshot = self._snapshot_state()
+            if snapshot:
+                merged = dict(self._pending_restore) if self._pending_restore else {}
+                merged.update(snapshot)
+                self._pending_restore = merged
         self._root._screen = None
         for node in self._root.walk():
             node._parent = None
@@ -429,9 +456,9 @@ class Screen:
         # to the widgets that come back with the same id: text the user typed
         # survives a refresh, a theme switch and a language switch.
         snapshot = self._snapshot_state()
+        self._pending_restore = snapshot or None
         self._detach_tree()
-        self.root  # noqa: B018 - builds and validates the tree
-        self._restore_state(snapshot)
+        self.root  # noqa: B018 - builds, validates, and restores pending state
 
     def refresh(self) -> None:
         """Rebuild the tree from ``build()`` and re-render immediately.
@@ -684,6 +711,8 @@ class Navigator:
                 f"screen {screen.title!r} is already on the stack",
                 hint="Create new instance: app.push(SettingsScreen())",
             )
+        was_detached = screen._detached
+        screen._detached = False
         screen._app = self._app
         # Build the widget tree BEFORE lifecycle hooks so on_mount/on_show
         # can safely access widgets created in build() (e.g. self.label).
@@ -691,6 +720,7 @@ class Navigator:
             screen.root  # noqa: B018 - builds and validates the tree
         except BaseException:
             screen._app = None
+            screen._detached = was_detached
             raise
 
     def _show_new(self, screen: ScreenT) -> ScreenT:
@@ -700,8 +730,28 @@ class Navigator:
         if not screen._mounted:
             screen._mounted = True
             screen._ever_mounted = True
-            screen.on_mount()
+            try:
+                screen.on_mount()
+            except BaseException:
+                if self.current is screen:
+                    self._stack.pop()
+                    screen._is_current = False
+                    screen._mounted = False
+                    screen._detached = True
+                    screen._cancel_jobs()
+                    screen._cancel_subscriptions()
+                    screen._stop_widget_work()
+                    screen._detach_tree()
+                    screen._app = None
+                raise
+        # on_mount() may have redirected (push/replace/pop/reset); do not run a
+        # stale on_show() or emit a duplicate render for a screen that is no
+        # longer on top.
+        if self.current is not screen:
+            return screen
         screen.on_show()
+        if self.current is not screen:
+            return screen
         _log.debug("show %s (depth=%d)", screen.title, self.depth)
         self._notify()
         return screen
@@ -721,10 +771,13 @@ class Navigator:
         screen._mounted = False
         screen._detached = True
         screen._cancel_jobs()
+        screen._stop_widget_work()
         try:
             screen.on_unmount()
         finally:
+            screen._pending_restore = None
             screen._cancel_subscriptions()
+            screen._detach_tree()
             # Defer clearing ``screen._app`` until the currently
             # running UI event finishes. A button handler that calls
             # ``self.app.pop()`` and then reads ``self.app`` one more time
@@ -742,8 +795,20 @@ class Navigator:
         previous = self.current
         if previous is not None:
             previous._is_current = False
-            previous.on_hide()
-        return self._show_new(screen)
+            try:
+                previous.on_hide()
+            except BaseException:
+                if self.current is previous:
+                    previous._is_current = True
+                screen._app = None
+                screen._detach_tree()
+                raise
+        try:
+            return self._show_new(screen)
+        except BaseException:
+            if previous is not None and self.current is previous:
+                previous._is_current = True
+            raise
 
     def pop(self) -> Screen | None:
         """Remove the top screen and reveal the one below it.
@@ -777,11 +842,14 @@ class Navigator:
             _log.exception("on_unmount of %s raised; the screen was still released", screen.title)
         current = self.current
         if current is not None:
-            # Data may have changed while a form covered this screen. Invalidate
-            # the cached tree before on_show, then let _notify render it once.
-            current._detach_tree()
+            # Data may have changed while a form covered this screen. Snapshot
+            # unsaved widget values and drop the cached tree before on_show,
+            # then let _notify render it once (preserving edits across pop).
+            current._detach_tree(preserve_state=True)
             current._is_current = True
             current.on_show()
+            if self.current is not current:
+                return screen
         _log.debug("pop %s (depth=%d)", screen.title, self.depth)
         self._notify()
         return screen

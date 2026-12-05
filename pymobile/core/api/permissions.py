@@ -58,9 +58,16 @@ class Permission(str, Enum):
     BLUETOOTH_ADMIN = "android.permission.BLUETOOTH_ADMIN"
     BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN"
     BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT"
+    BLUETOOTH_ADVERTISE = "android.permission.BLUETOOTH_ADVERTISE"
     READ_EXTERNAL_STORAGE = "android.permission.READ_EXTERNAL_STORAGE"
     WRITE_EXTERNAL_STORAGE = "android.permission.WRITE_EXTERNAL_STORAGE"
     READ_MEDIA_IMAGES = "android.permission.READ_MEDIA_IMAGES"
+    READ_MEDIA_VIDEO = "android.permission.READ_MEDIA_VIDEO"
+    READ_MEDIA_AUDIO = "android.permission.READ_MEDIA_AUDIO"
+    READ_MEDIA_VISUAL_USER_SELECTED = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+    RECEIVE_BOOT_COMPLETED = "android.permission.RECEIVE_BOOT_COMPLETED"
+    SCHEDULE_EXACT_ALARM = "android.permission.SCHEDULE_EXACT_ALARM"
+    REQUEST_IGNORE_BATTERY_OPTIMIZATIONS = "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
     WAKE_LOCK = "android.permission.WAKE_LOCK"
 
     def __str__(self) -> str:  # pragma: no cover - trivial
@@ -87,9 +94,13 @@ _RUNTIME_PERMISSIONS = frozenset(
         Permission.ACCESS_BACKGROUND_LOCATION,
         Permission.BLUETOOTH_SCAN,
         Permission.BLUETOOTH_CONNECT,
+        Permission.BLUETOOTH_ADVERTISE,
         Permission.READ_EXTERNAL_STORAGE,
         Permission.WRITE_EXTERNAL_STORAGE,
         Permission.READ_MEDIA_IMAGES,
+        Permission.READ_MEDIA_VIDEO,
+        Permission.READ_MEDIA_AUDIO,
+        Permission.READ_MEDIA_VISUAL_USER_SELECTED,
         Permission.READ_CONTACTS,
         Permission.WRITE_CONTACTS,
         Permission.READ_CALENDAR,

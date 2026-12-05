@@ -194,6 +194,20 @@ class ManifestBuilder:
             if path_prefix:
                 self._attr(dl_data, "pathPrefix", path_prefix)
 
+        # Built-in pure-framework FileProvider for camera capture outputs and
+        # safe content:// file sharing without AndroidX dependencies.
+        file_provider = ET.SubElement(application, "provider")
+        self._attr(file_provider, "name", "org.pymobile.app.services.PyMobileFileProvider")
+        self._attr(file_provider, "authorities", f"{config.package}.pymobile.fileprovider")
+        self._attr(file_provider, "exported", "false")
+        self._attr(file_provider, "grantUriPermissions", "true")
+
+        # Built-in JobScheduler service backing BackgroundTasks (API 24+).
+        bg_service = ET.SubElement(application, "service")
+        self._attr(bg_service, "name", "org.pymobile.app.services.PyMobileBackgroundJobService")
+        self._attr(bg_service, "permission", "android.permission.BIND_JOB_SERVICE")
+        self._attr(bg_service, "exported", "false")
+
         # Built-in ForegroundService declaration when foreground service permissions are present.
         fg_types = self._foreground_service_types(merged_permissions)
         if fg_types or "android.permission.FOREGROUND_SERVICE" in merged_permissions:

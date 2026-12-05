@@ -26,6 +26,7 @@ class SensorType(str, Enum):
     MAGNETOMETER = "magnetometer"
     BAROMETER = "barometer"
     LIGHT = "light"
+    PROXIMITY = "proximity"
 
 
 @dataclass(frozen=True, slots=True)

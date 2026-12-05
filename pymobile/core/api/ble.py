@@ -111,7 +111,8 @@ class BleManager:
         return devices
 
     def stop_scan(self) -> bool:
-        """Stop an active BLE discovery scan."""
+        """Stop an active BLE discovery scan and release scan callbacks."""
+        self._scan_callbacks.clear()
         return bool(self._bridge.ble_stop_scan())
 
     def connect(self, address: str, *, request_permission: bool = True) -> bool:

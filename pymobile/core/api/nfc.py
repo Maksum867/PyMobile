@@ -104,12 +104,24 @@ class NfcManager:
         """Subscribe to incoming NFC tag discoveries."""
         if not callable(callback):
             raise TypeError("NFC on_tag callback must be callable")
+        first = not self._callbacks
         self._callbacks.append(callback)
+        if first:
+            self._bridge.nfc_start_listening()
         return lambda: self._remove_callback(callback)
 
     def _remove_callback(self, callback: Callable[[NfcTag], Any]) -> None:
         with contextlib.suppress(ValueError):
             self._callbacks.remove(callback)
+        if not self._callbacks:
+            self._bridge.nfc_stop_listening()
+
+    def stop_listening(self) -> None:
+        """Clear all NFC listeners and disable foreground reader mode."""
+        had = bool(self._callbacks)
+        self._callbacks.clear()
+        if had:
+            self._bridge.nfc_stop_listening()
 
     def _deliver_tag(self, payload: dict[str, Any] | str) -> NfcTag:
         tag = payload if isinstance(payload, NfcTag) else NfcTag.from_payload(payload)

@@ -150,6 +150,16 @@ final class MediaServices {
         }
     }
 
+    /** Release any blocked picker callers when the hosting Activity is destroyed. */
+    static void cancelPendingPicks() {
+        for (Integer code : new ArrayList<>(pendingPicks.keySet())) {
+            PendingPick pending = pendingPicks.remove(code);
+            if (pending != null) {
+                pending.latch.countDown();
+            }
+        }
+    }
+
     private static List<String> copySelection(Context context, Intent data) {
         List<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null) {
@@ -491,7 +501,7 @@ final class MediaServices {
                 return "";
             }
             target = new File(base, "recording-" + System.currentTimeMillis() + ".m4a");
-            recorder = new MediaRecorder();
+            recorder = newMediaRecorder(context);
             try {
                 recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
                 recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
@@ -547,6 +557,13 @@ final class MediaServices {
 
         int elapsedMs() {
             return recording ? (int) (System.currentTimeMillis() - startedAt) : 0;
+        }
+
+        @SuppressWarnings("deprecation")
+        private static MediaRecorder newMediaRecorder(Context context) {
+            return android.os.Build.VERSION.SDK_INT >= 31
+                    ? new MediaRecorder(context)
+                    : new MediaRecorder();
         }
 
         private void releaseQuietly() {

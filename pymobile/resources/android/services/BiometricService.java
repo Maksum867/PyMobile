@@ -17,8 +17,11 @@ import org.json.JSONObject;
  * Android BiometricPrompt / BiometricManager helper (API 28+).
  */
 public final class BiometricService {
+    private static volatile CancellationSignal activeSignal;
+
     private BiometricService() {}
 
+    @SuppressWarnings("deprecation")
     public static String status() {
         Activity activity = ServiceBridge.currentActivity();
         if (activity == null) {
@@ -29,7 +32,12 @@ public final class BiometricService {
             if (bm == null) {
                 return "unavailable";
             }
-            int res = bm.canAuthenticate();
+            int res = Build.VERSION.SDK_INT >= 30
+                ? bm.canAuthenticate(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG
+                        | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                )
+                : bm.canAuthenticate();
             if (res == BiometricManager.BIOMETRIC_SUCCESS) {
                 return "available";
             }
@@ -49,6 +57,7 @@ public final class BiometricService {
         return "unavailable";
     }
 
+    @SuppressWarnings("deprecation")
     public static String authenticate(
         String title,
         String subtitle,
@@ -64,6 +73,8 @@ public final class BiometricService {
         final AtomicReference<String> outcome = new AtomicReference<>(
             jsonResult(false, "timeout", "Authentication timed out", "")
         );
+        final CancellationSignal signal = new CancellationSignal();
+        activeSignal = signal;
 
         activity.runOnUiThread(new Runnable() {
             @Override
@@ -75,9 +86,21 @@ public final class BiometricService {
                     if (subtitle != null && !subtitle.isEmpty()) {
                         builder.setSubtitle(subtitle);
                     }
-                    if (allowDeviceCredential && Build.VERSION.SDK_INT >= 29) {
+                    if (allowDeviceCredential && Build.VERSION.SDK_INT >= 30) {
+                        builder.setAllowedAuthenticators(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                | BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        );
+                    } else if (allowDeviceCredential && Build.VERSION.SDK_INT >= 29) {
                         builder.setDeviceCredentialAllowed(true);
                     } else {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            builder.setAllowedAuthenticators(
+                                BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                    | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                            );
+                        }
                         builder.setNegativeButton(
                             negativeButton == null || negativeButton.isEmpty() ? "Cancel" : negativeButton,
                             activity.getMainExecutor(),
@@ -92,7 +115,7 @@ public final class BiometricService {
                     }
                     BiometricPrompt prompt = builder.build();
                     prompt.authenticate(
-                        new CancellationSignal(),
+                        signal,
                         activity.getMainExecutor(),
                         new BiometricPrompt.AuthenticationCallback() {
                             @Override
@@ -116,11 +139,27 @@ public final class BiometricService {
         });
 
         try {
-            latch.await(120, TimeUnit.SECONDS);
+            if (!latch.await(85, TimeUnit.SECONDS)) {
+                signal.cancel();
+            }
         } catch (InterruptedException ignored) {
+            signal.cancel();
             Thread.currentThread().interrupt();
+        } finally {
+            if (activeSignal == signal) {
+                activeSignal = null;
+            }
         }
         return outcome.get();
+    }
+
+    /** Cancel any open biometric dialog during Activity teardown. */
+    public static void cancelPending() {
+        CancellationSignal signal = activeSignal;
+        if (signal != null) {
+            signal.cancel();
+            activeSignal = null;
+        }
     }
 
     private static String jsonResult(boolean ok, String code, String message, String method) {

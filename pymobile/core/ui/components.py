@@ -324,6 +324,7 @@ class TextInput(Widget):
     type_name = "TextInput"
     __slots__ = (
         "_value",
+        "_initial_value",
         "placeholder",
         "multiline",
         "password",
@@ -401,6 +402,7 @@ class TextInput(Widget):
         # The limit applies to the initial value too (README: "extra
         # characters are trimmed automatically"); it used to be kept whole.
         self._value = initial if max_length is None else initial[:max_length]
+        self._initial_value = self._value
         self.placeholder = placeholder
         self.multiline = multiline
         self.password = password
@@ -463,18 +465,21 @@ class TextInput(Widget):
         self.set_value("")
 
     def capture_state(self) -> dict[str, Any]:
-        """Keep what the user typed across a rebuild of the screen."""
-        if not self._value:
-            # An empty field is the default; replaying it would only risk
-            # overwriting a value the new build deliberately set.
+        """Keep edits (including clearing a prefilled field) across rebuilds."""
+        if self._value == self._initial_value:
             return {}
         return {"value": self._value}
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Take back the text a rebuilt screen's new field should show."""
+        """Restore saved text silently without firing ``on_change``."""
         value = state.get("value")
-        if isinstance(value, str) and value != self._value:
-            self._apply(value, from_ui=True)
+        if not isinstance(value, str):
+            return
+        if self.max_length is not None:
+            value = value[: self.max_length]
+        if value != self._value:
+            self._value = value
+            self._revision += 1
 
     def submit(self) -> None:
         """Run the submit handler as the keyboard's action key would.
@@ -636,7 +641,7 @@ class Switch(Widget):
     """A binary on/off toggle."""
 
     type_name = "Switch"
-    __slots__ = ("_checked", "on_toggle")
+    __slots__ = ("_checked", "_initial_checked", "on_toggle")
 
     def __init__(
         self,
@@ -647,6 +652,7 @@ class Switch(Widget):
     ) -> None:
         super().__init__(**kwargs)
         self._checked = _as_checked(checked)
+        self._initial_checked = self._checked
         self.on_toggle = on_toggle
 
     def toggle(self) -> bool:
@@ -657,13 +663,16 @@ class Switch(Widget):
         return self.checked
 
     def capture_state(self) -> dict[str, Any]:
-        """Carry the toggle across a rebuild of the screen."""
-        return {"checked": self._checked} if self._checked else {}
+        """Carry user toggle changes (both on and off) across rebuilds."""
+        if self._checked == self._initial_checked:
+            return {}
+        return {"checked": self._checked}
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Re-apply a toggle the rebuilt screen's new switch should show."""
-        if state.get("checked") is True:
-            self.set_checked(True)
+        """Restore a saved toggle state silently without firing ``on_toggle``."""
+        checked = state.get("checked")
+        if isinstance(checked, bool):
+            self._checked = checked
 
     @property
     def checked(self) -> bool:
@@ -782,7 +791,7 @@ class Slider(Widget):
     """
 
     type_name = "Slider"
-    __slots__ = ("_value", "minimum", "maximum", "step", "on_change")
+    __slots__ = ("_value", "_initial_value", "minimum", "maximum", "step", "on_change")
 
     def __init__(
         self,
@@ -811,6 +820,7 @@ class Slider(Widget):
         # Set the initial value directly so the constructor never fires the
         # on_change callback (a listener should observe user edits, not setup).
         self._value = self._normalise(value)
+        self._initial_value = self._value
 
     def _normalise(self, value: float) -> float:
         """Clamp ``value`` to the range and snap to ``step`` (no side effects).
@@ -854,14 +864,16 @@ class Slider(Widget):
                 self.on_change(clamped)
 
     def capture_state(self) -> dict[str, Any]:
-        """Carry the thumb position across a rebuild of the screen."""
+        """Carry the thumb position across a rebuild when changed."""
+        if self._value == self._initial_value:
+            return {}
         return {"value": self._value}
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Put a rebuilt screen's new slider where the old one was."""
+        """Restore thumb position silently without firing ``on_change``."""
         value = state.get("value")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            self.set_value(float(value))
+            self._value = self._normalise(float(value))
 
     def props(self) -> dict[str, Any]:
         """The serialised props: value plus the bounds, step and change callback."""
@@ -883,7 +895,7 @@ class Checkbox(Widget):
     """
 
     type_name = "Checkbox"
-    __slots__ = ("_checked", "on_toggle", "_text")
+    __slots__ = ("_checked", "_initial_checked", "on_toggle", "_text")
 
     def __init__(
         self,
@@ -895,6 +907,7 @@ class Checkbox(Widget):
     ) -> None:
         super().__init__(**kwargs)
         self._checked = _as_checked(checked)
+        self._initial_checked = self._checked
         self.on_toggle = on_toggle
         self._text = str(text)
 
@@ -912,13 +925,16 @@ class Checkbox(Widget):
             self.invalidate()
 
     def capture_state(self) -> dict[str, Any]:
-        """Carry the tick across a rebuild of the screen."""
-        return {"checked": self._checked} if self._checked else {}
+        """Carry user tick changes (both checked and unchecked) across rebuilds."""
+        if self._checked == self._initial_checked:
+            return {}
+        return {"checked": self._checked}
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Re-apply a tick the rebuilt screen's new box should show."""
-        if state.get("checked") is True:
-            self.set_checked(True)
+        """Restore checkbox state silently without firing ``on_toggle``."""
+        checked = state.get("checked")
+        if isinstance(checked, bool):
+            self._checked = checked
 
     @property
     def checked(self) -> bool:
@@ -968,7 +984,7 @@ class RatingBar(Widget):
     """
 
     type_name = "RatingBar"
-    __slots__ = ("_rating", "maximum", "on_change")
+    __slots__ = ("_rating", "_initial_rating", "maximum", "on_change")
 
     def __init__(
         self,
@@ -989,6 +1005,7 @@ class RatingBar(Widget):
         self.on_change = on_change
         initial: float = rating if rating is not None else (value if value is not None else 0.0)
         self._rating = max(0.0, min(float(initial), float(maximum)))
+        self._initial_rating = self._rating
 
     @property
     def rating(self) -> float:
@@ -1019,6 +1036,18 @@ class RatingBar(Widget):
             if self.on_change is not None and not in_build_scope():
                 self.on_change(clamped)
 
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed star rating across rebuilds."""
+        if self._rating == self._initial_rating:
+            return {}
+        return {"rating": self._rating}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore star rating silently without firing ``on_change``."""
+        rating = state.get("rating")
+        if isinstance(rating, (int, float)) and not isinstance(rating, bool):
+            self._rating = max(0.0, min(float(rating), float(self.maximum)))
+
     def props(self) -> dict[str, Any]:
         """The serialised props: the rating, the star count and the change callback."""
         return {
@@ -1043,7 +1072,7 @@ class Dropdown(Widget):
     """
 
     type_name = "Dropdown"
-    __slots__ = ("options", "_labels", "_value", "on_select")
+    __slots__ = ("options", "_labels", "_value", "_initial_value", "on_select")
 
     def __init__(
         self,
@@ -1063,6 +1092,7 @@ class Dropdown(Widget):
         if value is not None and value not in self.options:
             raise ValueError(f"value {value!r} is not one of the options {self.options!r}")
         self._value = value if value is not None else self.options[0]
+        self._initial_value = self._value
 
     @property
     def value(self) -> str:
@@ -1089,14 +1119,16 @@ class Dropdown(Widget):
         self.select(value)
 
     def capture_state(self) -> dict[str, Any]:
-        """Carry the choice across a rebuild of the screen."""
+        """Carry the choice across a rebuild when changed."""
+        if self._value == self._initial_value:
+            return {}
         return {"value": self._value}
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Re-select a rebuilt screen's new dropdown, when the option still exists."""
+        """Re-select a saved dropdown option silently without firing ``on_select``."""
         value = state.get("value")
         if isinstance(value, str) and value in self.options:
-            self.select(value)
+            self._value = value
 
     def props(self) -> dict[str, Any]:
         """The serialised props: the option values, their labels and the select callback."""
@@ -1117,7 +1149,7 @@ class Chip(Widget):
     """A small tappable filter/tag (a compact button with a selected state)."""
 
     type_name = "Chip"
-    __slots__ = ("_text", "_selected", "on_press")
+    __slots__ = ("_text", "_selected", "_initial_selected", "on_press")
 
     def __init__(
         self,
@@ -1130,6 +1162,7 @@ class Chip(Widget):
         super().__init__(**kwargs)
         self._text = text
         self._selected = selected
+        self._initial_selected = selected
         self.on_press = on_press
 
     @property
@@ -1159,6 +1192,18 @@ class Chip(Widget):
         if value != self._selected:
             self._selected = value
             self.invalidate()
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry chip selection changes across rebuilds."""
+        if self._selected == self._initial_selected:
+            return {}
+        return {"selected": self._selected}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore chip selection silently."""
+        selected = state.get("selected")
+        if isinstance(selected, bool):
+            self._selected = selected
 
     def press(self) -> None:
         """Simulate a tap; ignored while disabled."""
@@ -1236,7 +1281,7 @@ class Stepper(Widget):
     """
 
     type_name = "Stepper"
-    __slots__ = ("_value", "minimum", "maximum", "step", "on_change")
+    __slots__ = ("_value", "_initial_value", "minimum", "maximum", "step", "on_change")
 
     def __init__(
         self,
@@ -1260,6 +1305,7 @@ class Stepper(Widget):
         self.step = step
         self.on_change = on_change
         self._value = max(minimum, min(int(value), maximum))
+        self._initial_value = self._value
 
     @property
     def value(self) -> int:
@@ -1284,6 +1330,18 @@ class Stepper(Widget):
         """Step up and return the new value."""
         self.set_value(self._value + self.step)
         return self._value
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed stepper count across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": self._value}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore stepper value silently without firing ``on_change``."""
+        value = state.get("value")
+        if isinstance(value, int) and not isinstance(value, bool):
+            self._value = max(self.minimum, min(value, self.maximum))
 
     def decrement(self) -> int:
         """Step down and return the new value."""
@@ -1310,7 +1368,7 @@ class SearchBar(Widget):
     """
 
     type_name = "SearchBar"
-    __slots__ = ("_value", "placeholder", "on_change", "on_search", "_revision")
+    __slots__ = ("_value", "_initial_value", "placeholder", "on_change", "on_search", "_revision")
 
     def __init__(
         self,
@@ -1323,6 +1381,7 @@ class SearchBar(Widget):
     ) -> None:
         super().__init__(**kwargs)
         self._value = value
+        self._initial_value = value
         self.placeholder = placeholder
         self.on_change = on_change
         self.on_search = on_search
@@ -1369,6 +1428,19 @@ class SearchBar(Widget):
         """Empty the field."""
         self.set_value("")
 
+    def capture_state(self) -> dict[str, Any]:
+        """Keep search query edits across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": self._value}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore search query silently without firing ``on_change``."""
+        value = state.get("value")
+        if isinstance(value, str) and value != self._value:
+            self._value = value
+            self._revision += 1
+
     def props(self) -> dict[str, Any]:
         """The serialised props: the query, the placeholder, the revision and the two callbacks."""
         return {
@@ -1385,7 +1457,7 @@ class RadioButton(Widget):
     """A single selectable option (usually inside a :class:`RadioGroup`)."""
 
     type_name = "RadioButton"
-    __slots__ = ("_text", "_selected", "on_press")
+    __slots__ = ("_text", "_selected", "_initial_selected", "on_press")
 
     def __init__(
         self,
@@ -1398,6 +1470,7 @@ class RadioButton(Widget):
         super().__init__(**kwargs)
         self._text = text
         self._selected = selected
+        self._initial_selected = selected
         self.on_press = on_press
 
     @property
@@ -1444,13 +1517,16 @@ class RadioButton(Widget):
             self.on_press()
 
     def capture_state(self) -> dict[str, Any]:
-        """Carry the choice across a rebuild of the screen."""
-        return {"selected": True} if self._selected else {}
+        """Carry radio selection changes across rebuilds."""
+        if self._selected == self._initial_selected:
+            return {}
+        return {"selected": self._selected}
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Re-select a rebuilt screen's new radio."""
-        if state.get("selected") is True:
-            self.set_selected(True)
+        """Restore radio selection silently."""
+        selected = state.get("selected")
+        if isinstance(selected, bool):
+            self._selected = selected
 
     def props(self) -> dict[str, Any]:
         """The serialised props: the caption, the chosen state and the press callback."""
@@ -1475,7 +1551,7 @@ class RadioGroup(Container):
     """
 
     type_name = "RadioGroup"
-    __slots__ = ("_selected", "on_select")
+    __slots__ = ("_selected", "_initial_value", "on_select")
 
     def __init__(
         self,
@@ -1496,6 +1572,7 @@ class RadioGroup(Container):
                 if radio.selected:
                     self._select_silent(radio)
                     break
+        self._initial_value = self._selected.text if self._selected is not None else None
 
     @property
     def _radios(self) -> list[RadioButton]:
@@ -1556,6 +1633,24 @@ class RadioGroup(Container):
         """Generic setter used by the app's ``change`` event handler."""
         self.select(value)
 
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed radio-group selection across rebuilds."""
+        current = self.value
+        if current == self._initial_value:
+            return {}
+        return {"value": current}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore radio-group selection silently without firing ``on_select``."""
+        value = state.get("value")
+        if isinstance(value, str):
+            for radio in self._radios:
+                if radio.text == value:
+                    self._selected = radio
+                    for other in self._radios:
+                        other._selected = other is radio
+                    break
+
     def add(self, child: Widget) -> Widget:
         """Add a radio button to the group; anything else is rejected."""
         if not isinstance(child, RadioButton):
@@ -1583,7 +1678,7 @@ class SegmentedButtons(Widget):
     """
 
     type_name = "SegmentedButtons"
-    __slots__ = ("options", "_labels", "_value", "on_select", "wrap")
+    __slots__ = ("options", "_labels", "_value", "_initial_value", "on_select", "wrap")
 
     def __init__(
         self,
@@ -1605,6 +1700,7 @@ class SegmentedButtons(Widget):
         if value is not None and value not in self.options:
             raise ValueError(f"value {value!r} is not one of the options {self.options!r}")
         self._value = value if value is not None else self.options[0]
+        self._initial_value = self._value
 
     @property
     def value(self) -> str:
@@ -1631,14 +1727,16 @@ class SegmentedButtons(Widget):
         self.select(value)
 
     def capture_state(self) -> dict[str, Any]:
-        """Carry the selected segment across a rebuild of the screen."""
+        """Carry a changed segment choice across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
         return {"value": self._value}
 
     def restore_state(self, state: Mapping[str, Any]) -> None:
-        """Re-select a rebuilt screen's new segment, when it still exists."""
+        """Re-select a saved segment silently without firing ``on_select``."""
         value = state.get("value")
         if isinstance(value, str) and value in self.options:
-            self.select(value)
+            self._value = value
 
     def props(self) -> dict[str, Any]:
         """The serialised props: the segments, their labels and the select callback."""

@@ -322,4 +322,51 @@ final class ViewOverlays {
         }
         owner.snackbarAction.setTextColor(action);
     }
+
+    /**
+     * Dismiss open dialog windows, stop running animators, recycle velocity
+     * trackers and drop side-table entries when the Activity or renderer is
+     * discarded. Prevents Android {@code WindowLeaked} exceptions and native
+     * tracker/animator leaks across recreations and density changes.
+     */
+    void dispose() {
+        for (ViewBuilder.DialogHost host : new java.util.ArrayList<>(owner.dialogs.values())) {
+            if (host != null && host.window != null) {
+                host.wanted = false;
+                try {
+                    if (host.window.isShowing()) {
+                        host.window.dismiss();
+                    }
+                } catch (RuntimeException ignored) {
+                    // Window token may already be gone during teardown.
+                }
+            }
+        }
+        owner.dialogs.clear();
+        for (ViewBuilder.ListState state : new java.util.ArrayList<>(owner.lists.values())) {
+            if (state != null && state.headerAnimator != null) {
+                state.headerAnimator.cancel();
+                state.headerAnimator = null;
+            }
+        }
+        owner.lists.clear();
+        for (ViewBuilder.SwipeState state : new java.util.ArrayList<>(owner.swipes.values())) {
+            if (state != null && state.velocity != null) {
+                state.velocity.recycle();
+                state.velocity = null;
+            }
+        }
+        owner.swipes.clear();
+        if (owner.snackbar != null) {
+            owner.snackbar.animate().cancel();
+            owner.snackbar = null;
+            owner.snackbarText = null;
+            owner.snackbarAction = null;
+        }
+        owner.scrollSerials.clear();
+        owner.imageSources.clear();
+        owner.inputRevisions.clear();
+        owner.sliderScales.clear();
+        owner.animatedVisibilityTargets.clear();
+    }
 }

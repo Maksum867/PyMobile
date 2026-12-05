@@ -14,14 +14,16 @@ import sys
 import sysconfig
 import threading
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, overload
 
 from ..errors import PyMobileError
 from ..log import configure, get_logger
+from .api.app_settings import AppSettings
 from .api.audio import AudioPlayer, AudioRecorder
+from .api.background_tasks import BackgroundTasks
 from .api.biometrics import Biometrics
 from .api.ble import BleManager
 from .api.calendar import CalendarService
@@ -91,6 +93,28 @@ _INTERACTIVE_EVENT_KINDS = frozenset(
         "swipe",
         "refresh",
         "load_more",
+    }
+)
+
+#: Non-interactive platform/system events that remain safe and necessary to
+#: process while the Activity window is stopped (e.g. a system theme or locale
+#: switch while backgrounded, a deep link, push token, or crash report).
+#: Interactive widget taps/text/back events stay blocked while stopped.
+_BACKGROUND_ALLOWED_EVENTS = frozenset(
+    {
+        WAKE_EVENT,
+        LIFECYCLE_EVENT,
+        "theme",
+        "locale",
+        "orientation",
+        "insets",
+        "deep_link",
+        "fcm_token",
+        "fcm_message",
+        "connectivity",
+        "background_task",
+        "anr",
+        "native_crash",
     }
 )
 
@@ -409,6 +433,8 @@ class App:
         self.connectivity = Connectivity(self.bridge)
         self.device_info = DeviceInfo(self.bridge)
         self.calendar = CalendarService(self.bridge)
+        self.background_tasks = BackgroundTasks(self.bridge)
+        self.app_settings = AppSettings(self.bridge)
         self.http = HttpClient(base_url=base_url, deliver=self._deliver)
         # A script/test that builds its own App(...) without
         # ``storage_path`` must not clobber the real app's data on disk.
@@ -448,6 +474,10 @@ class App:
         self._stopped = False
         #: Widget state read from the store, waiting for the widgets to exist.
         self._restore_pending: dict[str, Any] = {}
+        #: Screen class names matching ``_restore_pending`` stack indices.
+        self._restore_screen_types: dict[str, str] = {}
+        #: Last reported device orientation (``"portrait"`` or ``"landscape"``).
+        self._orientation: str | None = None
         #: True between a ``__lifecycle__``/stop and the next resume: the window
         #: is gone, the interpreter is not.
         self._window_stopped = False
@@ -459,6 +489,7 @@ class App:
         #: Metadata for the next native screen swap; consumed by one render only.
         self._pending_navigation: dict[str, Any] | None = None
         self._last_visible_screen: Screen | None = None
+        self._last_root_screen: Screen | None = None
         self._last_visible_depth = 0
         self.auto_render = auto_render
         self._render_scheduled = False
@@ -557,6 +588,11 @@ class App:
     def system_is_dark(self) -> bool | None:
         """The system's light/dark choice, or ``None`` before Android says."""
         return self._system_dark
+
+    @property
+    def orientation(self) -> str | None:
+        """Last reported window orientation (``"portrait"`` / ``"landscape"``), or ``None``."""
+        return self._orientation
 
     def _apply_system_theme(self, dark: bool) -> None:
         """Follow the system palette, if the app asked to."""
@@ -660,10 +696,18 @@ class App:
         _plugin_registry.activate_all(self)
         _plugin_registry.on_app_start(self)
         self.events.emit("app:start", source=self.name)
+        # Load saved widget state before the first build so a relaunch after
+        # process death renders restored values on its very first frame.
+        self._load_saved_state()
+        root_snapshot = self._restore_pending.get("0")
+        if screen._root is None and isinstance(root_snapshot, dict):
+            self._restore_pending.pop("0", None)
+            self._restore_screen_types.pop("0", None)
+            screen._pending_restore = dict(root_snapshot)
         self.navigator.reset(screen)
-        # A window that is adopting an interpreter which outlived the previous
-        # one gets its typed-in values back before the first frame.
-        self.restore_state()
+        # Cover the case where ``screen.root`` was already built before run().
+        if self._apply_saved_state():
+            self.schedule_render()
 
         if hasattr(self.bridge, "next_event"):
             self._event_loop()
@@ -686,17 +730,41 @@ class App:
         it is a normal, atomic store write, and it is a no-op when ``storage``
         was never touched and nothing is tracked.
         """
-        tracked = self._tracked_widget_state()
-        if tracked:
-            try:
-                self._ui_state_store().set("state", tracked)
-            except Exception:  # a full disk must not take the window down
-                _log.exception("could not save the widget state")
+        self._persist_widget_state()
         for screen in self.navigator.stack:
             try:
                 screen.on_stop()
             except Exception:
                 _log.exception("Screen.on_stop failed for %r", screen)
+
+    def _persist_widget_state(self) -> None:
+        """Persist tracked widget state, or clear stale entries when emptied."""
+        tracked = self._tracked_widget_state()
+        if tracked:
+            screen_types = {
+                str(index): type(screen).__name__
+                for index, screen in enumerate(self.navigator.stack)
+                if str(index) in tracked
+            }
+            try:
+                ui_store = self._ui_state_store()
+                ui_store.set("state", tracked)
+                ui_store.set("screens", screen_types)
+            except Exception:  # a full disk must not take the window down
+                _log.exception("could not save the widget state")
+            return
+        # Never create a store file when there is nothing to persist, but do
+        # remove a previously saved snapshot if the user cleared all fields.
+        if not Path(self.storage.path).exists():
+            return
+        try:
+            ui_store = self._ui_state_store()
+            if "state" in ui_store:
+                ui_store.delete("state")
+            if "screens" in ui_store:
+                ui_store.delete("screens")
+        except Exception:
+            _log.exception("could not clear stale widget state")
 
     def _ui_state_store(self) -> Storage:
         """A namespaced view of the app store for the framework's own state.
@@ -724,6 +792,27 @@ class App:
                 state[str(index)] = snapshot
         return state
 
+    def _load_saved_state(self) -> bool:
+        """Read saved widget state from disk into ``_restore_pending``."""
+        if not Path(self.storage.path).exists():
+            return False
+        try:
+            ui_store = self._ui_state_store()
+            stored = ui_store.get("state", None)
+            screen_types = ui_store.get("screens", None)
+        except Exception:
+            _log.exception("could not read the saved widget state")
+            return False
+        if not isinstance(stored, dict):
+            return False
+        self._restore_pending = dict(stored)
+        self._restore_screen_types = (
+            {str(k): str(v) for k, v in screen_types.items()}
+            if isinstance(screen_types, dict)
+            else {}
+        )
+        return bool(self._restore_pending)
+
     def restore_state(self) -> None:
         """Apply what :meth:`save_state` wrote, before the first frame.
 
@@ -731,48 +820,83 @@ class App:
         the screen is built, so a relaunch after the window was destroyed
         shows the half-typed form rather than an empty one.
         """
-        try:
-            stored = self._ui_state_store().get("state", None)
-        except Exception:
-            _log.exception("could not read the saved widget state")
+        if not self._load_saved_state():
             return
-        if not isinstance(stored, dict):
-            return
-        self._restore_pending = dict(stored)
-        self._apply_saved_state()
+        if self._apply_saved_state():
+            self.schedule_render()
 
-    def _apply_saved_state(self) -> None:
+    def _apply_saved_state(self) -> bool:
+        """Apply any pending snapshot entries matching currently stacked screens.
+
+        Entries for deeper stack positions (``index >= len(stack)``) stay
+        pending so pushing back into the saved flow after process restoration
+        still restores those screens; branching to a different screen class at
+        ``index >= 1`` discards stale entries at and above that depth.
+        """
         pending = self._restore_pending
         if not pending:
-            return
+            return False
+        applied = False
         for index, screen in enumerate(self.navigator.stack):
-            snapshot = pending.get(str(index))
-            if not isinstance(snapshot, dict):
+            key = str(index)
+            if key not in pending:
+                continue
+            expected_type = self._restore_screen_types.get(key)
+            if index >= 1 and expected_type is not None and expected_type != type(screen).__name__:
+                # User navigated down a different screen branch: drop stale
+                # snapshots at this depth and deeper.
+                for stale_key in [k for k in list(pending) if k.isdigit() and int(k) >= index]:
+                    pending.pop(stale_key, None)
+                    self._restore_screen_types.pop(stale_key, None)
+                break
+            snapshot = pending.pop(key, None)
+            self._restore_screen_types.pop(key, None)
+            if not isinstance(snapshot, dict) or not snapshot:
                 continue
             try:
-                screen._restore_state(snapshot)
+                if screen._root is None:
+                    merged = dict(screen._pending_restore) if screen._pending_restore else {}
+                    merged.update(snapshot)
+                    screen._pending_restore = merged
+                else:
+                    screen._restore_state(snapshot)
+                applied = True
             except Exception:
                 _log.exception("could not restore the state of %r", screen)
-        self._restore_pending = {}
+        return applied
 
     def _lifecycle(self, phase: str) -> None:
-        """Handle ``__lifecycle__``: the window left, or a new one adopted us."""
-        if phase == "stop":
+        """Handle ``__lifecycle__``: the window left, saved, or resumed."""
+        if phase == "save_state":
+            # Pre-API-28 onSaveInstanceState runs before onStop: persist
+            # tracked widget values without stopping input or duplicating
+            # Screen.on_stop().
+            self._persist_widget_state()
+            return
+        if phase in ("stop", "destroy"):
+            if self._window_stopped:
+                # Duplicate stop (e.g. onStop followed by onDestroy): refresh
+                # widget snapshot silently without firing on_stop() twice.
+                self._persist_widget_state()
+                return
             _log.info("window stopped; saving state (Python keeps running)")
             self.save_state()
             self._window_stopped = True
             return
         if phase == "resume":
+            was_stopped = self._window_stopped
             _log.info("window resumed on the live interpreter")
             self._window_stopped = False
             self._apply_saved_state()
-            for screen in self.navigator.stack:
-                try:
-                    screen.on_start()
-                except Exception:
-                    _log.exception("Screen.on_start failed for %r", screen)
+            if was_stopped:
+                for screen in self.navigator.stack:
+                    try:
+                        screen.on_start()
+                    except Exception:
+                        _log.exception("Screen.on_start failed for %r", screen)
             # A visible window needs a frame: the tree may have been patched
-            # while nothing was drawn.
+            # while nothing was drawn, or a recreated Activity needs its first
+            # frame painted.
             current = self.navigator.current
             if current is not None:
                 try:
@@ -875,7 +999,10 @@ class App:
         # Track UI-event depth so Navigator._discard can defer clearing
         # a popped screen's ``_app`` until the current handler returns. Then
         # code like ``self.app.pop(); self.app.theme`` still works.
-        if self._window_stopped and kind not in (WAKE_EVENT, LIFECYCLE_EVENT):
+        if self._stopped:
+            _log.debug("ignoring %s on %s: the application has stopped", kind, widget_id)
+            return
+        if self._window_stopped and kind not in _BACKGROUND_ALLOWED_EVENTS:
             # The window is gone but the interpreter is not: a tap that arrives
             # behind the stop belongs to whatever the user is looking at now.
             # Dropping it here covers every front end; the device also refuses
@@ -910,6 +1037,16 @@ class App:
             # activity is no longer recreated for it). Apps that follow the
             # device language react with: app.on("app:locale", ...).
             self.events.emit("app:locale", source=value)
+            return
+        if kind == "orientation":
+            # Screen rotated / split-screen changed while the activity survived
+            # (orientation|screenSize are in configChanges). Widget state stays
+            # intact; apps with orientation-specific layouts listen on
+            # "app:orientation".
+            orient = str(value).strip().lower()
+            if orient in ("portrait", "landscape") and orient != self._orientation:
+                self._orientation = orient
+                self.events.emit("app:orientation", source=orient)
             return
         if kind == "insets":
             # The keyboard opened or closed (the window handles the system bars
@@ -972,6 +1109,11 @@ class App:
             if value.strip():
                 status = self.connectivity._deliver_change(value)
                 self.events.emit("connectivity:change", source=status.connection_type.value)
+            return
+        if kind == "background_task":
+            if value.strip():
+                task_ev = self.background_tasks._deliver_event(value)
+                self.events.emit("app:background_task", source=task_ev.task_id)
             return
         if kind == "anr":
             import json as _json
@@ -1230,14 +1372,26 @@ class App:
         # Idle keep-alive sockets: leaving them open after stop() would keep
         # the process's fds alive and confuse a restart in the same process.
         self.http.close()
+        self._release_service_listeners()
+        with self._ui_calls_lock:
+            self._ui_calls.clear()
+            self._wake_pending = False
+        self._last_visible_screen = None
+        self._last_root_screen = None
+        self._last_visible_depth = 0
+        self._pending_navigation = None
+        self._restore_pending.clear()
+        self._restore_screen_types.clear()
+        self._window_stopped = True
         self._stopped = True
-        if not self._running:
-            return
-        self._running = False
         try:
             self._unsubscribe_language()
         except Exception:  # a broken listener must not block the teardown
             _log.exception("releasing the language listener failed")
+        self._unsubscribe_language = _noop
+        if not self._running:
+            return
+        self._running = False
         try:
             self.navigator.dispose()
         except Exception:
@@ -1259,6 +1413,31 @@ class App:
         # Drop any deferred screen references at shutdown.
         self._in_ui_dispatch = 0
         self._flush_detach_queue()
+
+    def _release_service_listeners(self) -> None:
+        """Stop active device-service watchers and drop callback lists."""
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            if self.location._watchers:
+                self.location.stop_watch()
+        with contextlib.suppress(Exception):
+            if self.sensors._callbacks:
+                self.sensors.stop_all()
+        with contextlib.suppress(Exception):
+            if self.ble._scan_callbacks:
+                self.ble.stop_scan()
+        with contextlib.suppress(Exception):
+            self.connectivity.stop_monitoring()
+        with contextlib.suppress(Exception):
+            self.deep_links._callbacks.clear()
+        with contextlib.suppress(Exception):
+            self.nfc.stop_listening()
+        with contextlib.suppress(Exception):
+            self.background_tasks._callbacks.clear()
+        with contextlib.suppress(Exception):
+            self.push_notifications._message_callbacks.clear()
+            self.push_notifications._token_callbacks.clear()
 
     # -- ui ----------------------------------------------------------------
     def render(self) -> dict[str, Any] | None:
@@ -1454,7 +1633,7 @@ class App:
         pile up into a single frame, so a handler that updates six labels
         still renders once.
         """
-        if not self.auto_render or not self._running:
+        if not self.auto_render or not self._running or self._window_stopped:
             return
         with self._render_lock:
             if self._render_depth > 0:
@@ -1610,14 +1789,18 @@ class App:
             raise TypeError(f"callback must be callable, got {type(callback).__name__!r}")
 
         def run_batched() -> None:
+            if self._stopped:
+                return
             with self.batch():
                 callback()
 
         def fire() -> None:
+            if self._stopped:
+                return
             if self._running:
                 self._call_on_ui(run_batched)
             else:
-                callback()  # not started (or stopped): nothing to protect
+                callback()  # not started yet: nothing to protect
 
         return fire
 
@@ -1750,6 +1933,29 @@ class App:
         picked = self.bridge.pick_image()
         return picked[0] if picked else None
 
+    def save_file(
+        self,
+        source: str | Path,
+        *,
+        suggested_name: str = "",
+        mime_type: str = "",
+    ) -> str | None:
+        """Export a local file via the OS save-document dialog (SAF); returns URI or ``None``."""
+        src = Path(source)
+        if not str(source).strip():
+            raise ValueError("source path must not be empty")
+        if not src.is_file():
+            raise FileNotFoundError(f"cannot save missing file: {src}")
+        return self.bridge.save_file(
+            str(src.resolve()),
+            suggested_name=suggested_name.strip() or src.name,
+            mime_type=mime_type.strip(),
+        )
+
+    def pick_directory(self) -> str | None:
+        """Ask the user to pick a directory via the OS folder picker (SAF)."""
+        return self.bridge.pick_directory()
+
     # -- clipboard and the share sheet -------------------------------------
     def copy(self, text: str) -> bool:
         """Put ``text`` on the clipboard (what a "Copy" button needs)."""
@@ -1762,6 +1968,28 @@ class App:
     def share(self, text: str = "", url: str = "", *, subject: str = "") -> bool:
         """Open the system share sheet with ``text`` and/or a link."""
         return self.social.sheet(text, url, subject=subject)
+
+    def share_file(
+        self,
+        path: str | Path,
+        *,
+        mime_type: str = "",
+        text: str = "",
+        subject: str = "",
+    ) -> bool:
+        """Share a single local file via the system share sheet."""
+        return self.social.file(path, mime_type=mime_type, text=text, subject=subject)
+
+    def share_files(
+        self,
+        paths: Sequence[str | Path],
+        *,
+        mime_type: str = "",
+        text: str = "",
+        subject: str = "",
+    ) -> bool:
+        """Share multiple local files via the system share sheet."""
+        return self.social.files(paths, mime_type=mime_type, text=text, subject=subject)
 
     def clipboard(self) -> str:
         """What the clipboard currently holds."""
@@ -1835,7 +2063,10 @@ class App:
         if not self._running:
             return
         for screen in self.navigator.stack:
-            screen.refresh()
+            if self._window_stopped:
+                screen.rebuild()
+            else:
+                screen.refresh()
 
     # -- data changes ------------------------------------------------------
     def notify_data_changed(
@@ -1884,15 +2115,15 @@ class App:
                     # Rebuilding the tree a frame is currently serialising
                     # would hand it half a tree; the rebuild happens as the
                     # follow-up frame instead.
-                    screen._detach_tree()
+                    screen._detach_tree(preserve_state=True)
                     with self._render_lock:
                         self._render_scheduled = True
                     continue
                 screen.refresh()
                 continue
-            # A covered screen has no frame of its own: dropping the tree is
-            # enough — it is rebuilt by the render that shows it again.
-            screen._detach_tree()
+            # A covered screen has no frame of its own: snapshotting state and
+            # dropping the tree is enough — it is rebuilt when shown again.
+            screen._detach_tree(preserve_state=True)
 
     def _on_screen_change(self, screen: Screen | None) -> None:
         """Re-render whenever the navigator changes the visible screen."""
@@ -1916,14 +2147,24 @@ class App:
             )
         depth = self.navigator.depth
         previous = self._last_visible_screen
+        stack = self.navigator.stack
+        current_root = stack[0] if stack else None
         if previous is not None and previous is not screen:
             self._pending_navigation = {
                 "type": self.transition,
                 "duration_ms": self.transition_duration_ms,
                 "reverse": depth < self._last_visible_depth,
             }
+        if self._last_root_screen is not None and current_root is not self._last_root_screen:
+            # Replaced or reset the root screen (from any depth): drop stale
+            # snapshots left over from a previous session's stack.
+            self._restore_pending.clear()
+            self._restore_screen_types.clear()
         self._last_visible_screen = screen
+        self._last_root_screen = current_root
         self._last_visible_depth = depth
+        if self._restore_pending:
+            self._apply_saved_state()
         self.events.emit("screen:change", source=screen.title)
         self.render()
 

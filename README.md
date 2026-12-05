@@ -30,7 +30,7 @@ Write a declarative UI, run one command, install the APK on your phone.
 > open.
 >
 > Good fit for personal apps, internal tools, prototypes and learning. If you
-> depend on it, pin an exact version (`pymobile-framework==0.16.0`) and read the
+> depend on it, pin an exact version (`pymobile-framework==0.16.1`) and read the
 > changelog before upgrading. What may change, and how much notice you get, is
 > written down in the
 > [versioning and deprecation policy](#versioning-and-deprecation-policy). Bug
@@ -145,6 +145,13 @@ the JDK for you.
 | **Optional app dependencies** | Pure-Python PyPI wheels can be declared and bundled into the APK; the framework itself needs only the standard library on device. |
 
 Verified on a physical device running Android 14.
+
+### What is new in 0.16.1
+
+- **Lifecycle, state & navigation hardening:** automatic first-frame and multi-screen stack state restoration (with screen-class checking), silent `restore_state()` without spurious callbacks across 25 interactive widgets (preserving cleared prefilled fields and `True -> False` toggles), `app.orientation` / `app:orientation`, pre-API-28 `save_state`, idempotent `stop`/`destroy`/`resume`, background system-event filtering, `Navigator` rollback/re-entrancy guards, and `ViewOverlays.dispose()` teardown on Android (`MainActivity.onStart`/`onStop`/`onSaveInstanceState`/`onDestroy`).
+- **Memory-leak & stale-handler fixes:** immediate `Scheduler` handle cleanup, mid-dispatch `EventBus` cancellation, weakref `Value`/`Computed` widget bindings, `Computed._sources` reset + `dispose()`, `RateLimited.cancel()` unsubscribe, `Countdown` auto-stop on unmount, expired RPC cleanup in `AndroidBridge`, and full listener release in `App.stop()`.
+- **New mobile APIs:** `BackgroundTasks` (`app.background_tasks`, Android `JobScheduler` via `PyMobileBackgroundJobService`), `AppSettings` (`app.app_settings`, opening OS settings screens and checking `notifications_enabled()`), file sharing (`app.share_file()`, `app.share_files()` via pure-framework `PyMobileFileProvider`), SAF document export/folder pick (`app.save_file()`, `app.pick_directory()`), `SensorType.PROXIMITY`, and Android 12–14 `Permission` entries.
+- **Real Android Java service implementations:** replaced stubs in `CameraService` (`startActivityForResult` + `PyMobileFileProvider`), `BleService` (`BluetoothLeScanner` + `BluetoothGatt`), `NfcService` (`NfcAdapter.enableReaderMode` read/write), and `DeviceExtrasService` (`ContactsContract`, `CalendarContract`, continuous `SensorEventListener`, `registerDefaultNetworkCallback`, `PowerManager.isPowerSaveMode`); hardened `LocationService`, `PyMobileForegroundService`, `BiometricService`, main-`Looper` clipboard calls, and API-gated permission checks. Rebuilt bundled `classes.dex` (compiled and verified with Android SDK 36 / `aapt2` / `dexdump`; on-device hardware testing pending).
 
 ### What is new in 0.16.0
 
@@ -2177,6 +2184,37 @@ A screen that navigates away while a job runs keeps the job; if its
 `on_success` touches widgets that no longer exist, guard it with
 `if self.is_current:`.
 
+### OS-scheduled background tasks
+
+For work that should be scheduled with the operating system across app pauses
+(backed on Android by `JobScheduler` via `PyMobileBackgroundJobService`, API
+24+, with no external Gradle dependencies), use `app.background_tasks`:
+
+```python
+from pymobile import BackgroundTaskConstraints, MIN_PERIODIC_INTERVAL_S
+
+constraints = BackgroundTaskConstraints(
+    requires_network=True,
+    requires_charging=True,
+    persisted=True,  # add RECEIVE_BOOT_COMPLETED to permissions
+)
+app.background_tasks.schedule_once(
+    "upload-logs",
+    delay_s=60,
+    constraints=constraints,
+    payload={"batch": 1},
+)
+app.background_tasks.schedule_periodic(
+    "sync-feed",
+    MIN_PERIODIC_INTERVAL_S,  # Android minimum is 900 s (15 min)
+)
+app.background_tasks.on_task(lambda ev: print(ev.task_id, ev.payload))
+app.background_tasks.drain_pending()  # events recorded while Python was stopped
+app.background_tasks.list_scheduled()
+app.background_tasks.cancel("upload-logs")
+app.background_tasks.cancel_all()
+```
+
 ---
 
 ## HTTP cache and offline mode
@@ -2484,6 +2522,10 @@ if file is not None:
 
 picked = app.pick_files(".wav,.mp3")     # several at once
 photo = app.pick_image()                 # camera or gallery
+
+# Save / export via Android Storage Access Framework (returns URI or None)
+saved_uri = app.save_file("report.csv", suggested_name="report.csv", mime_type="text/csv")
+folder_uri = app.pick_directory()
 ```
 
 `accept` takes a MIME type (`"audio/*"`), a comma-separated list, or an
@@ -2545,11 +2587,17 @@ app.copy("https://example.com/room/42")   # True when it stuck
 app.clipboard()
 app.share(url="https://example.com/a b")  # the space is escaped for you
 app.share("Look at this", "https://example.com", subject="Room")
+app.share_file("report.pdf", text="See attached", subject="Invoice")
+app.share_files(["report.pdf", "photo.jpg"], text="Bundle")
 ```
 
-`share()` opens the system sheet, sends the link both as the body text and as a
-link stream (SMS and QR scanners read the body, messengers read the stream),
-and returns `False` when the platform has nothing to share it with — so a
+`share()` opens the system sheet for plain text and URLs (combining text and
+escaped URL inside `EXTRA_TEXT` so SMS, browsers, and messengers all handle it
+cleanly). `share_file()` and `share_files()` share local files through the
+built-in `PyMobileFileProvider` using temporary `content://` read permissions
+(`FLAG_GRANT_READ_URI_PERMISSION`, avoiding `FileUriExposedException` on
+Android 7+). Clipboard reads and writes are dispatched on Android's main
+`Looper`, and share calls return `False` when the platform has no target — so a
 "Share" button can tell the truth instead of silently doing nothing.
 
 ## Permissions
@@ -2572,7 +2620,24 @@ Three spellings are accepted: `"CAMERA"`, `"android.permission.CAMERA"` and
 
 `app.permissions` is the app-owned `PermissionManager` connected to the active
 platform bridge. Use it for permission checks and runtime requests rather than
-creating a second manager with a different bridge.
+creating a second manager with a different bridge. On Android, version-gated
+permissions (`POST_NOTIFICATIONS` on API < 33; `BLUETOOTH_SCAN`,
+`BLUETOOTH_CONNECT`, and `BLUETOOTH_ADVERTISE` on API < 31) are evaluated using
+the rules of the device's API level rather than always reporting denied.
+
+When a user permanently denies a permission or disables notifications, send
+them straight to the relevant system screen with `app.app_settings`:
+
+```python
+app.app_settings.open()                       # app details & permissions
+app.app_settings.open_notifications()         # notification channels
+app.app_settings.open_location()              # GPS / location toggle
+app.app_settings.open_bluetooth()
+app.app_settings.open_wifi()
+app.app_settings.open_nfc()
+app.app_settings.open_battery_optimization()
+enabled = app.app_settings.notifications_enabled()
+```
 
 ### Three rules that save hours
 
@@ -2968,11 +3033,18 @@ can be cancelled individually.
 
 ```python
 # framework events
-app.on("app:start",     lambda e: ...)
-app.on("app:stop",      lambda e: ...)
-app.on("app:render",    lambda e: ...)
-app.on("app:locale",    lambda e: ...)   # system language changed; e.source = "uk-UA"
-app.on("screen:change", lambda e: print(e.source))
+app.on("app:start",           lambda e: ...)
+app.on("app:stop",            lambda e: ...)
+app.on("app:render",          lambda e: ...)
+app.on("app:locale",          lambda e: ...)   # system language changed; e.source = "uk-UA"
+app.on("app:orientation",     lambda e: ...)   # "portrait" or "landscape"
+app.on("app:deep_link",       lambda e: ...)   # incoming URI on launch / onNewIntent
+app.on("app:background_task", lambda e: ...)   # JobScheduler task fired; e.source = task_id
+app.on("connectivity:change", lambda e: ...)   # live network transport transition
+app.on("sensor:reading",      lambda e: ...)   # continuous hardware sensor sample
+app.on("ble:device",          lambda e: ...)   # BLE scan discovery
+app.on("nfc:tag",             lambda e: ...)   # NFC tag discovered in reader mode
+app.on("screen:change",       lambda e: print(e.source))
 
 # your own events
 app.events.emit("cart:updated", source="CartScreen", count=3)
@@ -3180,14 +3252,9 @@ Java. When you want an APK:
 python -m pymobile setup-sdk && python -m pymobile build --native
 ```
 
-- **[Tutorial](docs/TUTORIAL.md)** — from an empty project to an installable APK,
-  one step at a time.
 - **[The five mistakes everyone makes](docs/BEGINNER-MISTAKES.md)** —
   `super().__init__()`, `on_press=self.save()`, a missing `refresh()`, a string
   where a widget belongs, an API key in the APK.
-- **[A complete app in one screen](docs/TUTORIAL.md#step-3-a-screen-is-a-class-with-a-build)** —
-  the tutorial builds a note list with a store, a screen that redraws and a
-  delete confirmation, step by step, so there is no folder to keep in sync.
 
 ## Building an APK
 
@@ -3285,13 +3352,25 @@ class Draft(Screen):
         self.app.restore_state()             # after a restart in a new process
 ```
 
-`on_stop` runs when the window goes away, `on_start` when a new window adopts
-the screen; in between the app is alive but no longer takes input. Widget state
-(a field's text, a switch, a dropdown) is written to
-`app.storage`, under the `pymobile` namespace and keyed by widget id, so a
-process that does die and comes back shows the half-typed form instead of an
-empty one. Nothing here is a substitute for `Storage` — it covers what the
-window itself held, not your domain data.
+`on_stop` runs once per stop cycle when the window enters the background
+(`onStop`, with an early `"save_state"` flush during `onSaveInstanceState` for
+Android 7–8), and `on_start` runs when a window resumes the screen. While the
+window is stopped, interactive widget events are suppressed, redundant bridge
+renders are skipped, and non-interactive system events (`theme`, `locale`,
+`orientation`, `deep_link`, `connectivity`, `background_task`, push messages)
+still update app state.
+
+Modified widget state across 25 interactive widgets (text inputs, switches,
+checkboxes, sliders, pickers, tags, signatures, tabs, etc. — including cleared
+prefilled fields and `True -> False` toggles) is saved under `pymobile.state`
+and `pymobile.screens` in `app.storage`, keyed by stack index and widget id. On
+process restart, saved state is applied before the first rendered frame and
+`on_mount()`, deeper stack screens restore when re-pushed with a matching
+screen class (and stale entries are dropped on class mismatch or root `reset()`),
+and restoration is silent so `on_change` / `on_toggle` / `on_select` callbacks
+do not fire spuriously. Clearing edited fields back to their defaults removes
+the stale entry. Nothing here is a substitute for `Storage` — it covers what
+the window itself held, not your domain data.
 
 ### Build commands
 
@@ -3610,7 +3689,7 @@ close the window.
 from pymobile import get_diagnostics
 
 info = get_diagnostics()
-# {"framework_version": "0.16.0", "platform": "android",
+# {"framework_version": "0.16.1", "platform": "android",
 #  "python": "3.14.0", "log_level": "debug", "handlers": [...]}
 ```
 
@@ -4246,9 +4325,12 @@ renderers (the Android `ViewBuilder` facade and its collaborators, `web.py`,
 - Desktop startup validation is not Android execution. Android-only startup can
   need a guard or an explicit, warned bypass; successful validation and APK
   signing do not replace installing and exercising the app on Android.
-- **Bluetooth:** `BleManager` (`pymobile.core.api.ble`) now supports timed BLE
-  scanning (`start_scan(..., timeout_ms=...)`) on Android via `BleService`, but
-  full GATT characteristic workflows and device-specific profiles remain minimal.
+- **Bluetooth:** `BleManager` (`pymobile.core.api.ble`) implements Android BLE
+  scanning (`BluetoothLeScanner`) and GATT client operations (`connect`,
+  `disconnect`, `read_characteristic`, `write_characteristic` across API 24–36)
+  in `BleService.java`. Device-specific GATT profiles and characteristic
+  notification subscriptions (`setCharacteristicNotification`) are not built in
+  yet, and real-device validation of the updated Java services is still pending.
 - Translation catalogues are flat: `"stats.balance"` is one key. Nested JSON sections
   are expanded into such keys automatically; `flatten=False` turns that off (see
   [Languages](#languages)).
@@ -4494,7 +4576,8 @@ mypy pymobile           # strict type checking
 | --- | --- |
 | CLI | `cli.py` facade/shared helpers; `cli_parser.py` grammar; `cli_build.py` build; `cli_preview.py` preview/dev/watch/audit; `cli_device.py` adb/emulator/install; `cli_errors.py` user-code error locations |
 | Mockup | `mockup.py` facade; `_mockup_colors`, `_mockup_fonts`, `_mockup_paint`, `_mockup_layout`, `_mockup_widgets`, `_mockup_chrome`; typed `_mockup_context` contract |
-| Android renderer | `ViewBuilder.java` facade/state owner; `ViewContainers`, `ViewControls`, `ViewInputs`, `ViewLists`, `ViewGestures`, `ViewStyles`, `ViewOverlays`, `ViewUpdates`; `FlowViews` wrapping layout |
+| Android renderer | `ViewBuilder.java` facade/state owner; `ViewContainers`, `ViewControls`, `ViewInputs`, `ViewLists`, `ViewGestures`, `ViewStyles`, `ViewOverlays` (incl. `dispose()`), `ViewUpdates`; `FlowViews` wrapping layout |
+| Android services | `resources/android/services/*.java` (`org.pymobile.app.services.*`): `PyMobileFileProvider`, `FileShareService`, `PyMobileBackgroundJobService`, `AppSettingsService`, `CameraService`, `LocationService`, `BiometricService`, `PyMobileForegroundService`, `BleService`, `NfcService`, `DeviceExtrasService`, `DeepLinkService`, `MapsService`, `PushMessagingService`, `IapService`, `CrashAnrMonitor`, `ServiceBridge` |
 
 Keep implementations in the appropriate module rather than regrowing the
 facades. Regression tests cap these split files at 1000 lines and check

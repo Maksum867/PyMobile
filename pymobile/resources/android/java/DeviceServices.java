@@ -198,11 +198,29 @@ final class DeviceServices {
     // -- permissions ------------------------------------------------------
 
     static boolean hasPermission(Context context, String permission) {
-        if (context == null) {
+        if (context == null || permission == null || permission.isEmpty()) {
             return false;
         }
         if (Build.VERSION.SDK_INT < 23) {
             return true;
+        }
+        // Permissions added in Android 13 / Android 12 return PERMISSION_DENIED
+        // on older API levels where the runtime permission did not exist yet.
+        if (Build.VERSION.SDK_INT < 33
+                && "android.permission.POST_NOTIFICATIONS".equals(permission)) {
+            NotificationManager nm = notificationManager(context);
+            return nm == null || nm.areNotificationsEnabled();
+        }
+        if (Build.VERSION.SDK_INT < 31) {
+            if ("android.permission.BLUETOOTH_SCAN".equals(permission)) {
+                return context.checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")
+                        == PackageManager.PERMISSION_GRANTED;
+            }
+            if ("android.permission.BLUETOOTH_CONNECT".equals(permission)
+                    || "android.permission.BLUETOOTH_ADVERTISE".equals(permission)) {
+                return context.checkSelfPermission("android.permission.BLUETOOTH")
+                        == PackageManager.PERMISSION_GRANTED;
+            }
         }
         return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
     }
@@ -430,10 +448,36 @@ final class DeviceServices {
      * clipboard service is unavailable, which a caller can report honestly
      * instead of claiming a copy that never happened.
      */
-    static boolean copyToClipboard(Context context, String text) {
+    static boolean copyToClipboard(final Context context, final String text) {
         if (context == null || text == null || text.isEmpty()) {
             return false;
         }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            return copyToClipboardOnMain(context, text);
+        }
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicBoolean ok =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ok.set(copyToClipboardOnMain(context, text));
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException err) {
+            Thread.currentThread().interrupt();
+        }
+        return ok.get();
+    }
+
+    private static boolean copyToClipboardOnMain(Context context, String text) {
         try {
             ClipboardManager manager =
                     (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -449,10 +493,36 @@ final class DeviceServices {
     }
 
     /** Whatever the clipboard holds, or an empty string. */
-    static String clipboardText(Context context) {
+    static String clipboardText(final Context context) {
         if (context == null) {
             return "";
         }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            return clipboardTextOnMain(context);
+        }
+        final java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<String> out =
+                new java.util.concurrent.atomic.AtomicReference<>("");
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    out.set(clipboardTextOnMain(context));
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException err) {
+            Thread.currentThread().interrupt();
+        }
+        return out.get();
+    }
+
+    private static String clipboardTextOnMain(Context context) {
         try {
             ClipboardManager manager =
                     (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -476,33 +546,33 @@ final class DeviceServices {
     // -- share sheet -------------------------------------------------------
 
     /**
-     * Open the system share sheet.
+     * Open the system share sheet for text and/or a URL.
      *
-     * ``url`` travels both as the body text and as an ``EXTRA_TEXT`` link, so a
-     * target that only reads the body (SMS, a QR scanner) still gets the link,
-     * while a browser or a messenger shows a preview. The chooser is created
-     * with FLAG_ACTIVITY_NEW_TASK because it may be started from the Python
-     * thread, which has no activity context of its own.
+     * The chooser is created with FLAG_ACTIVITY_NEW_TASK when launched from a
+     * non-Activity context (e.g. the Python thread).
      */
     static boolean share(Context context, String text, String url, String subject) {
         if (context == null) {
             return false;
         }
-        String body = text == null ? "" : text;
-        String link = url == null ? "" : url;
+        String body = text == null ? "" : text.trim();
+        String link = url == null ? "" : url.trim();
         if (body.isEmpty() && link.isEmpty()) {
             return false;
+        }
+        String combined;
+        if (body.isEmpty()) {
+            combined = link;
+        } else if (link.isEmpty() || body.contains(link)) {
+            combined = body;
+        } else {
+            combined = body + "\n" + link;
         }
         try {
             android.content.Intent send = new android.content.Intent(
                     android.content.Intent.ACTION_SEND);
             send.setType("text/plain");
-            send.putExtra(android.content.Intent.EXTRA_TEXT,
-                    body.isEmpty() ? link : body);
-            if (!link.isEmpty()) {
-                // Some targets read only the link stream.
-                send.putExtra(android.content.Intent.EXTRA_STREAM, link);
-            }
+            send.putExtra(android.content.Intent.EXTRA_TEXT, combined);
             if (subject != null && !subject.isEmpty()) {
                 send.putExtra(android.content.Intent.EXTRA_SUBJECT, subject);
             }

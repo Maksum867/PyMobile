@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .components import Button, TextInput
@@ -261,7 +261,7 @@ class RangeSlider(Widget):
     """
 
     type_name = "RangeSlider"
-    __slots__ = ("_value", "_minimum", "_maximum", "_step", "on_change", "label")
+    __slots__ = ("_value", "_initial_value", "_minimum", "_maximum", "_step", "on_change", "label")
 
     def __init__(
         self,
@@ -285,6 +285,7 @@ class RangeSlider(Widget):
             raise ValueError("step must be positive")
         self.label, self.on_change = str(label), on_change
         self._value = self._normalise((low, high))
+        self._initial_value = self._value
 
     @property
     def minimum(self) -> float:
@@ -353,6 +354,22 @@ class RangeSlider(Widget):
             raise ValueError("range UI values must be a JSON array")
         self.set_value(decoded)
 
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed range across rebuilds (JSON-serialisable list)."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": [self._value[0], self._value[1]]}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore range endpoints silently without firing ``on_change``."""
+        value = state.get("value")
+        if (
+            isinstance(value, (list, tuple))
+            and len(value) == 2
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in value)
+        ):
+            self._value = self._normalise((float(value[0]), float(value[1])))
+
     def props(self) -> dict[str, Any]:
         """The serialised props: both ends, the bounds and the change callback."""
         return {
@@ -383,7 +400,16 @@ class PageView(Container):
 
     type_name = "PageView"
     _gates_events = True
-    __slots__ = ("_pages", "_builder", "_count", "_value", "loop", "on_select", "height")
+    __slots__ = (
+        "_pages",
+        "_builder",
+        "_count",
+        "_value",
+        "_initial_value",
+        "loop",
+        "on_select",
+        "height",
+    )
 
     def __init__(
         self,
@@ -419,6 +445,7 @@ class PageView(Container):
         super().__init__(**kwargs)
         self._pages, self._builder, self._count = tuple(pages), builder, count
         self._value = self._validate_index(value)
+        self._initial_value = self._value
         self.loop, self.height, self.on_select = bool(loop), height, on_select
         Container.add(self, self._page(self._value))
 
@@ -471,6 +498,30 @@ class PageView(Container):
     def set_value(self, value: int) -> None:
         """Show the page at ``value`` (the bridge's name for :meth:`select`)."""
         self.select(value)
+
+    def capture_state(self) -> dict[str, Any]:
+        """Carry a changed page index across rebuilds."""
+        if self._value == self._initial_value:
+            return {}
+        return {"value": self._value}
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore the active page silently without firing ``on_select``."""
+        index = state.get("value")
+        if (
+            isinstance(index, int)
+            and not isinstance(index, bool)
+            and 0 <= index < self._count
+            and index != self._value
+        ):
+            page = self._page(index)
+            if page.parent is not None and page.parent is not self:
+                return
+            for old in self._children:
+                old._parent = None
+            self._children = [page]
+            page._parent = self
+            self._value = index
 
     def next(self) -> None:
         """Swipe to the next page, if there is one."""

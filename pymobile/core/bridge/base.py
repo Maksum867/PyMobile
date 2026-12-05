@@ -582,6 +582,92 @@ class Bridge(ABC):
         """Create a device calendar event and return its id."""
         return ""
 
+    # -- file sharing & SAF document export / directory pick ---------------
+    def share_files(
+        self,
+        paths: list[str],
+        *,
+        mime_type: str = "",
+        text: str = "",
+        subject: str = "",
+    ) -> bool:
+        """Open the system share sheet for one or more local files."""
+        return False
+
+    def save_file(
+        self,
+        source_path: str,
+        *,
+        suggested_name: str = "",
+        mime_type: str = "",
+    ) -> str | None:
+        """Export ``source_path`` via the OS save-document picker; returns URI/path or ``None``."""
+        return None
+
+    def pick_directory(self) -> str | None:
+        """Ask the user to pick a directory via the OS tree picker; returns URI/path or ``None``."""
+        return None
+
+    # -- live connectivity & NFC reader monitoring -------------------------
+    def network_monitor_start(self) -> bool:
+        """Register an OS callback for live network connectivity transitions."""
+        return False
+
+    def network_monitor_stop(self) -> bool:
+        """Unregister the OS network connectivity callback."""
+        return False
+
+    def nfc_start_listening(self) -> bool:
+        """Enable foreground NFC tag discovery."""
+        return False
+
+    def nfc_stop_listening(self) -> bool:
+        """Disable foreground NFC tag discovery."""
+        return False
+
+    # -- OS-scheduled background tasks -------------------------------------
+    def background_task_schedule(
+        self,
+        *,
+        task_id: str,
+        interval_s: float = 0.0,
+        delay_s: float = 0.0,
+        periodic: bool = False,
+        requires_network: bool = False,
+        requires_unmetered: bool = False,
+        requires_charging: bool = False,
+        requires_battery_not_low: bool = False,
+        persisted: bool = False,
+        payload: dict[str, Any] | None = None,
+    ) -> bool:
+        """Schedule a one-off or periodic background task with the OS."""
+        return False
+
+    def background_task_cancel(self, task_id: str) -> bool:
+        """Cancel a scheduled OS background task."""
+        return False
+
+    def background_task_cancel_all(self) -> bool:
+        """Cancel every OS background task scheduled by this app."""
+        return False
+
+    def background_task_list(self) -> list[dict[str, Any]]:
+        """List currently scheduled OS background tasks."""
+        return []
+
+    def background_task_drain_pending(self) -> list[dict[str, Any]]:
+        """Return and clear background task events fired while Python was stopped."""
+        return []
+
+    # -- system app settings -----------------------------------------------
+    def open_app_settings(self, section: str = "app") -> bool:
+        """Open a system settings screen for this application."""
+        return False
+
+    def notifications_enabled(self) -> bool:
+        """Whether notifications are enabled for this app at the OS level."""
+        return True
+
 
 #: Schemes a link from app data may open. ``tel:`` and ``sms:`` dial or compose;
 #: everything else (``file:``, ``intent:``, ``javascript:``, custom schemes) is

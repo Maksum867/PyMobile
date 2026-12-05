@@ -75,6 +75,7 @@ class AndroidBridge(Bridge):
 
     def _init_service_rpc(self) -> None:
         self._buffered_events: deque[tuple[str, str, str]] = deque()
+        self._service_pending: set[str] = set()
         self._service_results: dict[str, tuple[bool, Any, str]] = {}
         self._service_seq = 0
         self._service_lock = threading.Lock()
@@ -90,6 +91,10 @@ class AndroidBridge(Bridge):
         except ValueError:
             ok, value, err = False, None, "invalid JSON service response"
         with self._service_cv:
+            # Drop replies for calls that have already timed out or aborted so
+            # ``_service_results`` cannot grow without bound.
+            if call_id not in self._service_pending:
+                return
             self._service_results[call_id] = (ok, value, err)
             self._service_cv.notify_all()
 
@@ -124,6 +129,7 @@ class AndroidBridge(Bridge):
         with self._service_lock:
             self._service_seq += 1
             call_id = f"__svc_{self._service_seq}"
+            self._service_pending.add(call_id)
             owner = self._next_event_owner
 
         request = {
@@ -135,49 +141,57 @@ class AndroidBridge(Bridge):
             }
         }
         try:
-            render_fn(json.dumps(request, ensure_ascii=False))
-        except Exception:
-            _log.exception("service RPC dispatch %s.%s failed", class_name, method)
-            return default
+            try:
+                render_fn(json.dumps(request, ensure_ascii=False))
+            except Exception:
+                _log.exception("service RPC dispatch %s.%s failed", class_name, method)
+                return default
 
-        timeout_s = (
-            90.0 if method in ("authenticate", "takePhoto", "recordVideo", "readTag") else 10.0
-        )
-        deadline = time.monotonic() + timeout_s
-        me = threading.get_ident()
-        pump_directly = owner is None or owner == me
+            if method in ("takePhoto", "recordVideo", "saveFile", "pickDirectory"):
+                timeout_s = 185.0
+            elif method in ("authenticate", "readTag", "writeText", "getCurrent"):
+                timeout_s = 90.0
+            else:
+                timeout_s = 10.0
+            deadline = time.monotonic() + timeout_s
+            me = threading.get_ident()
+            pump_directly = owner is None or owner == me
 
-        if pump_directly:
-            while True:
-                with self._service_lock:
-                    if call_id in self._service_results:
-                        ok, value, err = self._service_results.pop(call_id)
-                        break
-                remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
-                if time.monotonic() >= deadline:
-                    return default
-                try:
-                    raw = next_ev_fn(min(remaining_ms, 500))
-                except Exception:
-                    return default
-                if raw is None:
+            if pump_directly:
+                while True:
+                    with self._service_lock:
+                        if call_id in self._service_results:
+                            ok, value, err = self._service_results.pop(call_id)
+                            break
+                    remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
                     if time.monotonic() >= deadline:
                         return default
-                    continue
-                wid, kind, val = str(raw[0]), str(raw[1]), str(raw[2])
-                if kind == "__service_result__":
-                    self._record_service_result(wid, val)
-                else:
-                    with self._service_lock:
-                        self._buffered_events.append((wid, kind, val))
-        else:
-            with self._service_cv:
-                while call_id not in self._service_results:
-                    rem = deadline - time.monotonic()
-                    if rem <= 0:
+                    try:
+                        raw = next_ev_fn(min(remaining_ms, 500))
+                    except Exception:
                         return default
-                    self._service_cv.wait(timeout=rem)
-                ok, value, err = self._service_results.pop(call_id)
+                    if raw is None:
+                        if time.monotonic() >= deadline:
+                            return default
+                        continue
+                    wid, kind, val = str(raw[0]), str(raw[1]), str(raw[2])
+                    if kind == "__service_result__":
+                        self._record_service_result(wid, val)
+                    else:
+                        with self._service_lock:
+                            self._buffered_events.append((wid, kind, val))
+            else:
+                with self._service_cv:
+                    while call_id not in self._service_results:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            return default
+                        self._service_cv.wait(timeout=rem)
+                    ok, value, err = self._service_results.pop(call_id)
+        finally:
+            with self._service_lock:
+                self._service_pending.discard(call_id)
+                self._service_results.pop(call_id, None)
 
         if not ok:
             _log.warning("service RPC %s.%s failed: %s", class_name, method, err)
@@ -1060,6 +1074,179 @@ class AndroidBridge(Bridge):
                 default="",
             )
             or ""
+        )
+
+    # -- file sharing & SAF document export / directory pick ---------------
+    def share_files(
+        self,
+        paths: list[str],
+        *,
+        mime_type: str = "",
+        text: str = "",
+        subject: str = "",
+    ) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.FileShareService",
+                "shareFiles",
+                json.dumps(list(paths), ensure_ascii=False),
+                mime_type,
+                text,
+                subject,
+                default=False,
+            )
+        )
+
+    def save_file(
+        self,
+        source_path: str,
+        *,
+        suggested_name: str = "",
+        mime_type: str = "",
+    ) -> str | None:
+        raw = self._invoke_service(
+            "org.pymobile.app.services.FileShareService",
+            "saveFile",
+            source_path,
+            suggested_name,
+            mime_type,
+            default="",
+        )
+        text = str(raw or "").strip()
+        return text or None
+
+    def pick_directory(self) -> str | None:
+        raw = self._invoke_service(
+            "org.pymobile.app.services.FileShareService",
+            "pickDirectory",
+            default="",
+        )
+        text = str(raw or "").strip()
+        return text or None
+
+    # -- live connectivity & NFC reader monitoring -------------------------
+    def network_monitor_start(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.DeviceExtrasService",
+                "startNetworkMonitor",
+                default=False,
+            )
+        )
+
+    def network_monitor_stop(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.DeviceExtrasService",
+                "stopNetworkMonitor",
+                default=False,
+            )
+        )
+
+    def nfc_start_listening(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.NfcService",
+                "startListening",
+                default=False,
+            )
+        )
+
+    def nfc_stop_listening(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.NfcService",
+                "stopListening",
+                default=False,
+            )
+        )
+
+    # -- OS-scheduled background tasks -------------------------------------
+    def background_task_schedule(
+        self,
+        *,
+        task_id: str,
+        interval_s: float = 0.0,
+        delay_s: float = 0.0,
+        periodic: bool = False,
+        requires_network: bool = False,
+        requires_unmetered: bool = False,
+        requires_charging: bool = False,
+        requires_battery_not_low: bool = False,
+        persisted: bool = False,
+        payload: dict[str, Any] | None = None,
+    ) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PyMobileBackgroundJobService",
+                "schedule",
+                task_id,
+                int(float(interval_s) * 1000.0),
+                int(float(delay_s) * 1000.0),
+                bool(periodic),
+                bool(requires_network),
+                bool(requires_unmetered),
+                bool(requires_charging),
+                bool(requires_battery_not_low),
+                bool(persisted),
+                json.dumps(payload or {}, ensure_ascii=False),
+                default=False,
+            )
+        )
+
+    def background_task_cancel(self, task_id: str) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PyMobileBackgroundJobService",
+                "cancel",
+                task_id,
+                default=False,
+            )
+        )
+
+    def background_task_cancel_all(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.PyMobileBackgroundJobService",
+                "cancelAll",
+                default=False,
+            )
+        )
+
+    def background_task_list(self) -> list[dict[str, Any]]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.PyMobileBackgroundJobService",
+            "listScheduled",
+            default=[],
+        )
+        return result if isinstance(result, list) else []
+
+    def background_task_drain_pending(self) -> list[dict[str, Any]]:
+        result = self._invoke_service_json(
+            "org.pymobile.app.services.PyMobileBackgroundJobService",
+            "drainPending",
+            default=[],
+        )
+        return result if isinstance(result, list) else []
+
+    # -- system app settings -----------------------------------------------
+    def open_app_settings(self, section: str = "app") -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.AppSettingsService",
+                "open",
+                section,
+                default=False,
+            )
+        )
+
+    def notifications_enabled(self) -> bool:
+        return bool(
+            self._invoke_service(
+                "org.pymobile.app.services.AppSettingsService",
+                "notificationsEnabled",
+                default=True,
+            )
         )
 
     # -- events ------------------------------------------------------------
