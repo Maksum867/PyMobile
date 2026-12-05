@@ -153,14 +153,6 @@ Verified on a physical device running Android 14.
 - **New mobile APIs:** `BackgroundTasks` (`app.background_tasks`, Android `JobScheduler` via `PyMobileBackgroundJobService`), `AppSettings` (`app.app_settings`, opening OS settings screens and checking `notifications_enabled()`), file sharing (`app.share_file()`, `app.share_files()` via pure-framework `PyMobileFileProvider`), SAF document export/folder pick (`app.save_file()`, `app.pick_directory()`), `SensorType.PROXIMITY`, and Android 12–14 `Permission` entries.
 - **Real Android Java service implementations:** replaced stubs in `CameraService` (`startActivityForResult` + `PyMobileFileProvider`), `BleService` (`BluetoothLeScanner` + `BluetoothGatt`), `NfcService` (`NfcAdapter.enableReaderMode` read/write), and `DeviceExtrasService` (`ContactsContract`, `CalendarContract`, continuous `SensorEventListener`, `registerDefaultNetworkCallback`, `PowerManager.isPowerSaveMode`); hardened `LocationService`, `PyMobileForegroundService`, `BiometricService`, main-`Looper` clipboard calls, and API-gated permission checks. Rebuilt bundled `classes.dex` (compiled and verified with Android SDK 36 / `aapt2` / `dexdump`; on-device hardware testing pending).
 
-### What is new in 0.16.0
-
-- **Queries & data:** top-level `Q` expression export (`from pymobile import Q`) for `ModelStore` queries, plus three new starter templates (`crud-auth-sync`, `offline-first`, `data-app`).
-- **Native wheels & plugins:** `pymobile wheels` with Android compatibility and 16 KB ELF `PT_LOAD` alignment checks, plus `pymobile plugin` and the `ServiceRpc` JNI bridge for calling custom Java services without `pyjnius`.
-- **Device & system APIs:** expanded mobile APIs (`DEVICE_API_CATALOG`) covering Camera, Location, Biometrics, Push Notifications, Foreground Service, BLE scanning, NFC, Maps, IAP, Deep Links, Contacts, Sensors, Connectivity, Device Info, and Calendar.
-- **Observability, dev tools & testing:** Sentry-compatible `CrashReporter` and `AnrWatchdog`, on-device `HotReloadServer`/`HotReloadClient` (`pymobile hot-reload`), interactive widget inspector (`pymobile inspect`), integration/golden testing utilities, and a verified registry of 114 packages (`pymobile registry`).
-- **Minimal experimental iOS support (do not rely on it):** a tiny, early-stage experimental SwiftUI/CPython iOS backend (`pymobile build --platform ios`) now exists in the codebase, but it covers such a negligible fraction of PyMobile's Android functionality that you should **not** rely on it for real apps at all.
-
 ---
 
 ## Build diagnostics and APK size
