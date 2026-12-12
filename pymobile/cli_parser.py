@@ -207,6 +207,24 @@ def build_parser(
         action="store_true",
         help="with --platform ios: invoke xcodebuild after generating the Swift/CPython project",
     )
+    build.add_argument(
+        "--ios-check-swift",
+        action="store_true",
+        help=(
+            "with --platform ios: type-check the generated Swift package with "
+            "`swift build` (needs a Swift toolchain, no Xcode or simulator)"
+        ),
+    )
+    build.add_argument(
+        "--ios-python",
+        metavar="XCFRAMEWORK",
+        default=None,
+        help=(
+            "with --platform ios: path to CPython's Python.xcframework to link "
+            "(default: ios_python_framework in pymobile.toml or "
+            "PYMOBILE_IOS_PYTHON_XCFRAMEWORK); without it the project builds in stub mode"
+        ),
+    )
     build.set_defaults(func=commands["build"])
 
     run = sub.add_parser("run", help="preview the app on this machine", parents=[common, where])

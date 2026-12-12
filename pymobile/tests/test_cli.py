@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 from pathlib import Path
 
@@ -12,6 +13,10 @@ from pymobile import __version__
 from pymobile.cli import build_parser, main
 from pymobile.compiler.scaffold import create_project
 from pymobile.core.config import load_config
+
+requires_pillow = pytest.mark.skipif(
+    importlib.util.find_spec("PIL") is None, reason="Pillow is not installed"
+)
 
 
 class TestParser:
@@ -104,6 +109,7 @@ class TestBuild:
         main(["-c", str(tmp_path), "build", "-o", "artifacts"])
         assert list((tmp_path / "artifacts").glob("*.apk"))
 
+    @requires_pillow
     def test_icon_flag(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         create_project(tmp_path, "Iconed")
         icon = tmp_path / "logo.png"

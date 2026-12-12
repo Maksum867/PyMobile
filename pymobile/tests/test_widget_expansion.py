@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("PIL", reason="Pillow is not installed")
+
 import pymobile
 from pymobile import (
     Accordion,

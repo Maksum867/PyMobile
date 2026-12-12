@@ -71,16 +71,16 @@ jobs:
       - run: mypy pymobile --exclude 'pymobile/tests'
       - run: python -m build
       - run: python -m twine check --strict dist/*
-      # tools/ is gitignored, so this step is skipped unless it is present.
-      - if: hashFiles('tools/release_audit.py') != ''
-        run: python tools/release_audit.py dist --output release-audit.json
-      - name: Upload package audit
+      # The built artifacts are uploaded, not audited: a release audit script
+      # used to live in tools/ and was never part of this repository, so the
+      # step silently did nothing here. The upload stays, because the
+      # artifacts themselves are what those jobs exist to prove.
+      - name: Upload package artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: package-audit-py${{ matrix.python }}
           path: |
             dist/*
-            release-audit.json
 
 
 

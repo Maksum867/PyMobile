@@ -8,6 +8,7 @@ unzipped APK — so each is checked at that level here.
 from __future__ import annotations
 
 import glob
+import importlib.util
 import re
 import zipfile
 from pathlib import Path
@@ -37,6 +38,12 @@ def _project(tmp_path: Path, name: str = "Shell") -> ProjectConfig:
 
 
 # -- A16: adaptive icon --------------------------------------------------------
+requires_pillow = pytest.mark.skipif(
+    importlib.util.find_spec("PIL") is None, reason="Pillow is not installed"
+)
+
+
+@requires_pillow
 def test_an_adaptive_icon_has_three_layers_and_a_manifest(tmp_path: Path) -> None:
     written = write_adaptive_icon(default_icon_path(), tmp_path / "res")
 
@@ -53,6 +60,7 @@ def test_an_adaptive_icon_has_three_layers_and_a_manifest(tmp_path: Path) -> Non
     assert "<monochrome" in xml
 
 
+@requires_pillow
 def test_the_foreground_keeps_the_artwork_inside_the_safe_zone(tmp_path: Path) -> None:
     written = write_adaptive_icon(default_icon_path(), tmp_path / "res")
     foreground = next(

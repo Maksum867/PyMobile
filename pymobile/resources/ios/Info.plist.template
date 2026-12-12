@@ -16,6 +16,9 @@
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>{version}</string>
+    <!-- Apple wants a monotonically increasing whole number here. It is the
+         project's version_code; bump it for every upload to TestFlight or the
+         App Store, or the upload is rejected. -->
     <key>CFBundleVersion</key>
     <string>{version_code}</string>
     <key>MinimumOSVersion</key>

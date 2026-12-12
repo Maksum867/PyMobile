@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("PIL", reason="Pillow is not installed")
+
 from pymobile import App, Border, Column, Gradient, Label, Screen, Style, Widget
 from pymobile.core.ui.mockup import render_mockup
 from pymobile.core.ui.style import GRADIENT_DIRECTIONS

@@ -18,6 +18,7 @@ a phone — as a silent no-op.
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import time
 import wave
@@ -443,6 +444,10 @@ class TestCanvas:
         text = render_ascii(Canvas(Line((0, 0), (10, 10)), width=40, height=20))
         assert "40×20 canvas" in text
 
+    @pytest.mark.skipif(
+        importlib.util.find_spec("PIL") is None,
+        reason="Pillow is not installed",
+    )
     def test_the_mockup_picture_draws_the_stroke(self) -> None:
         from pymobile.core.ui.mockup import render_mockup
 

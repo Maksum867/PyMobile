@@ -153,6 +153,9 @@ class ProjectConfig:
     #: Human-readable version shown to users, for example 1.2.0.
     version: str = "0.1.0"
     #: Whole number that must grow with each release, so Android can update the app.
+    #: iOS reads the same value as ``CFBundleVersion``, where Apple requires a
+    #: monotonically increasing integer: bump it for every TestFlight or App
+    #: Store upload, or the upload is rejected.
     version_code: int = 1
 
     # -- entry point -------------------------------------------------------
@@ -226,6 +229,11 @@ class ProjectConfig:
     ios_min_version: str = "16.0"
     #: Apple Developer Team ID for experimental iOS Xcode project signing.
     ios_team_id: str = ""
+    #: Path to the CPython ``Python.xcframework`` (PEP 730) the experimental iOS
+    #: project links. Empty means "look for PYMOBILE_IOS_PYTHON_XCFRAMEWORK",
+    #: and then the project builds in stub mode — it launches and explains what
+    #: is missing instead of failing to compile.
+    ios_python_framework: str = ""
     #: Replace :data:`DEFAULT_EXCLUDE` instead of adding to it. Only for
     #: projects that know exactly what they are doing — most users want the
     #: defaults (``build/**``, ``.git/**``, tests …) kept.
@@ -321,6 +329,7 @@ class ProjectConfig:
 
         self._check_type("ios_min_version", self.ios_min_version, str)
         self._check_type("ios_team_id", self.ios_team_id, str)
+        self._check_type("ios_python_framework", self.ios_python_framework, str)
 
         for str_field in ("source_dir", "output_dir"):
             value = getattr(self, str_field)

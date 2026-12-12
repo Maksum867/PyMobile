@@ -103,9 +103,19 @@ def test_ios_backend_generates_swift_cpython_project_with_experimental_warning(
     assert "iOS(.v17)" in result.package_swift_path.read_text(encoding="utf-8")
     assert {p.name for p in result.swift_files} == {
         "PyMobileApp.swift",
+        "PyMobileTheme.swift",
+        "SwiftDrawing.swift",
         "SwiftRenderer.swift",
         "PythonRuntime.swift",
+        "PyMobileStyle.swift",
+        # Rendered from App.LIFECYCLE_EVENT so the Swift host never hard-codes
+        # the string the event loop dispatches on.
+        "Lifecycle.swift",
     }
+    # The CPython shim is a target of its own: a .c file next to a public header
+    # so Swift never includes Python.h.
+    assert {p.name for p in result.native_files} == {"pymobile_ios.c", "pymobile_ios.h"}
+    assert result.entry_file == "main.py"
     plist = plistlib.loads(result.plist_path.read_bytes())
     assert plist["CFBundleIdentifier"] == "com.example.iosdemo.beta"
     assert plist["MinimumOSVersion"] == "17.0"

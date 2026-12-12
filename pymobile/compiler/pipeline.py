@@ -671,7 +671,9 @@ class BuildPipeline:
                     if 0 < line <= len(text):
                         snippet = "\n    " + text[line - 1].strip()
                 except Exception:  # pragma: no cover - best effort
-                    pass
+                    # The snippet is a courtesy; the error itself is reported
+                    # below either way.
+                    _log.debug("could not show the source line for %s", rel, exc_info=True)
                 problems.append(f"{rel}:{line}: {exc.msg}{snippet}")
         if problems:
             head = "\n  - ".join(problems[:10])

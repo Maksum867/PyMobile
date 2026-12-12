@@ -5,6 +5,8 @@ from unittest.mock import Mock
 from xml.etree import ElementTree as ET
 
 import pytest
+
+pytest.importorskip("PIL", reason="Pillow is not installed")
 from PIL import Image, ImageDraw, ImageFont
 
 import pymobile

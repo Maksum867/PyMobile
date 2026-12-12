@@ -1065,5 +1065,7 @@ def _wav_duration_ms(path: str) -> int:
         if rate:
             return int(frames / rate * 1000)
     except Exception:
-        pass
+        # An unreadable or not-really-a-WAV file: the stub's nominal length is
+        # the honest answer, but say why so a test that sees it can tell.
+        _log.debug("could not measure %r, using the stub duration", path, exc_info=True)
     return StubAudioPlayer.duration_ms

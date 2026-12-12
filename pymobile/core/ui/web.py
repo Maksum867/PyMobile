@@ -1556,7 +1556,9 @@ class WebPreview:
                 try:
                     return str(colour(name))
                 except Exception:
-                    pass
+                    # A custom theme object that does not know this name: fall
+                    # back to the built-in palette rather than fail the page.
+                    _log.debug("theme has no colour %r", name, exc_info=True)
             return dark_value if dark else light
 
         from .theme import _readable_on
