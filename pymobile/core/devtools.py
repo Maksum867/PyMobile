@@ -588,7 +588,10 @@ class HotReloadClient:
             with urllib.request.urlopen(req, timeout=2.0):
                 pass
         except Exception:
-            pass
+            # The inspector is optional by design: the app keeps running when
+            # nothing listens on the other end. Logged at debug so a silent
+            # hot-reload failure can still be diagnosed.
+            _log.debug("could not push to the desktop preview", exc_info=True)
 
     def start(self) -> None:
         """Start background polling for hot-reload bundles."""

@@ -11,6 +11,9 @@ from pathlib import Path
 import pytest
 
 import pymobile
+
+pytest.importorskip("PIL", reason="Pillow is not installed")
+
 from pymobile import App, Button, Column, Label, Screen
 from pymobile.core.bridge import StubBridge, get_bridge
 from pymobile.core.i18n import translations

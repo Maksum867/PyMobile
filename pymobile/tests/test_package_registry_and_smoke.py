@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from pymobile.cli import main as cli_main
 from pymobile.compiler.package_registry import (
@@ -18,6 +21,10 @@ from pymobile.compiler.package_registry import (
     run_device_smoke_via_adb,
 )
 from pymobile.core.config import ProjectConfig
+
+requires_pillow = pytest.mark.skipif(
+    importlib.util.find_spec("PIL") is None, reason="Pillow is not installed"
+)
 
 
 def test_verified_package_registry_contains_at_least_one_hundred_packages() -> None:
@@ -57,6 +64,7 @@ def test_check_project_packages_classifies_verified_and_unknown_requirements(
     assert by_norm["totally-unknown-pkg-xyz"].verified is False
 
 
+@requires_pillow
 def test_generate_device_smoke_script_runs_and_reports_json_status(tmp_path: Path) -> None:
     script_text = generate_device_smoke_script(["packaging", "pillow", "httpx"])
     script_path = tmp_path / "smoke.py"

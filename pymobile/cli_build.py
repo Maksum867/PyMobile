@@ -39,11 +39,16 @@ def cmd_build(args: argparse.Namespace) -> int:
     if platform_target == "ios":
         from .compiler.backends.ios import EXPERIMENTAL_IOS_WARNING, IosBackend
 
+        # The flag wins over the config file: a one-off run should not have to
+        # edit pymobile.toml, and the config stays the recorded default.
+        if getattr(args, "ios_python", None):
+            config.ios_python_framework = str(args.ios_python)
         cli._out.warn(EXPERIMENTAL_IOS_WARNING)
         ios_result = IosBackend().build(
             config,
             output_dir=config.output_path / "ios",
             compile_xcode=bool(getattr(args, "xcode_build", False)),
+            check_swift=bool(getattr(args, "ios_check_swift", False)),
         )
         for warning in ios_result.warnings:
             if warning != EXPERIMENTAL_IOS_WARNING:
@@ -54,6 +59,10 @@ def cmd_build(args: argparse.Namespace) -> int:
         )
         cli._out.field("package_swift", ios_result.package_swift_path)
         cli._out.field("info_plist", ios_result.plist_path)
+        if ios_result.python_framework is not None:
+            cli._out.field("python_xcframework", ios_result.python_framework)
+        else:
+            cli._out.field("python_xcframework", "not linked (stub mode)")
         return 0
 
     if args.clean:

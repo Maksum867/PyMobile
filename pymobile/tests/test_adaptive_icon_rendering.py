@@ -12,6 +12,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+
+pytest.importorskip("PIL", reason="Pillow is not installed")
 from PIL import Image, ImageDraw
 
 from pymobile.compiler.backends import native

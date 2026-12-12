@@ -6,6 +6,8 @@ import threading
 from pathlib import Path
 
 import pytest
+
+pytest.importorskip("PIL", reason="Pillow is not installed")
 from PIL import Image as PILImage
 
 from pymobile import App, Avatar, Badge, Column

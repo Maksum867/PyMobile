@@ -1,8 +1,20 @@
-"""Experimental iOS bridge connecting CPython iOS to the SwiftUI renderer.
+"""Experimental iOS bridge: CPython on the device, SwiftUI on the screen.
 
-This backend is an early, experimental verification bridge for iOS devices and
-simulators. It forwards rendered JSON widget trees to ``PythonRuntime.swift``
-and dispatches platform calls through an injected or native Swift invoker.
+This backend began as a scaffolding-only bridge — it wrote JSON into the void
+and answered every platform call with a default. It now has a real transport,
+in two shapes:
+
+* **native** (on a device) — the ``_pymobile_ios`` C module that
+  ``pymobile/resources/ios/pymobile_ios.c`` compiles into the app. Rendering
+  pushes the tree to SwiftUI, events arrive through a blocking queue, and the
+  platform services below call iOS frameworks;
+* **injected** — ``swift_invoker=`` / ``event_source=`` callables, which is what
+  tests and the desktop preview use. The bridge behaves identically, so a bug
+  in event handling shows up without a phone.
+
+Nothing here pretends to be Android: ``native_widgets`` stays false, because the
+Android renderer's extras (hot reload, native plugins, crash reporting) have no
+iOS counterpart yet.
 """
 
 from __future__ import annotations
@@ -15,11 +27,46 @@ from typing import Any
 from ...log import get_logger
 from .base import Bridge, NotificationSpec, PickedFile
 
-__all__ = ["IosBridge"]
+__all__ = ["IosBridge", "IosNativeModule"]
 
 _log = get_logger("bridge.ios")
 
 SwiftInvoker = Callable[[str, str, tuple[Any, ...]], Any]
+EventSource = Callable[[int], "tuple[Any, ...] | None"]
+
+
+class IosNativeModule:
+    """The ``_pymobile_ios`` C module, when this build has it.
+
+    Kept behind this thin wrapper so the bridge can be imported (and tested) on
+    a desktop where the module does not exist, and so the two functions it needs
+    are described in one place instead of through ``getattr`` guesses.
+    """
+
+    __slots__ = ("_module",)
+
+    def __init__(self, module: Any) -> None:
+        self._module = module
+
+    @classmethod
+    def find(cls) -> IosNativeModule | None:
+        """Import the in-app module, or return ``None`` off the device."""
+        try:
+            import _pymobile_ios  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        return cls(_pymobile_ios)
+
+    def next_event(self, timeout_ms: int = -1) -> tuple[str, str, str] | None:
+        """Block up to ``timeout_ms`` for one UI event; ``None`` on timeout."""
+        event = self._module.next_event(int(timeout_ms))
+        if isinstance(event, (tuple, list)) and len(event) == 3:
+            return str(event[0]), str(event[1]), str(event[2])
+        return None
+
+    def emit_json(self, payload: str) -> None:
+        """Hand one rendered tree to the SwiftUI renderer."""
+        self._module.emit_json(payload)
 
 
 class IosBridge(Bridge):
@@ -29,21 +76,32 @@ class IosBridge(Bridge):
     experimental = True
     accepts_theme = True
     accepts_chrome = True
+    #: The SwiftUI renderer draws ``drawing`` primitives, but the Android-only
+    #: features that flag gates (crash reports, plugins, hot reload) do not
+    #: exist here yet, so the framework must not assume them.
+    native_widgets = False
 
     def __init__(
         self,
         *,
         swift_invoker: SwiftInvoker | None = None,
+        native_module: IosNativeModule | None = None,
+        event_source: EventSource | None = None,
     ) -> None:
         self._swift_invoker = swift_invoker
+        self._native = native_module if native_module is not None else IosNativeModule.find()
+        self._event_source = event_source
         self.last_tree: dict[str, Any] | None = None
         self.last_rendered_json: str = ""
         self._secrets: dict[str, str] = {}
         self._events: list[tuple[str, str, str]] = []
 
+    # -- transport ---------------------------------------------------------
     def is_available(self) -> bool:
-        """Whether the experimental iOS Swift runtime is active in this process."""
-        return self._swift_invoker is not None or bool(os.environ.get("PYMOBILE_IOS_BUNDLE"))
+        """Whether an iOS transport is wired: native module, hook or bundle."""
+        if self._native is not None or self._swift_invoker is not None:
+            return True
+        return bool(os.environ.get("PYMOBILE_IOS_BUNDLE"))
 
     def _invoke(self, service: str, method: str, *args: Any, default: Any = None) -> Any:
         if self._swift_invoker is None:
@@ -59,18 +117,37 @@ class IosBridge(Bridge):
         self.last_tree = tree
         payload = json.dumps(tree, ensure_ascii=False)
         self.last_rendered_json = payload
+        if self._native is not None:
+            # The device path: one C call into the app, then SwiftUI's diff.
+            try:
+                self._native.emit_json(payload)
+            except Exception:
+                _log.exception("could not hand the tree to the SwiftUI renderer")
+            return
         self._invoke("SwiftRenderer", "updateTree", payload)
 
     def push_event(self, widget_id: str, kind: str, value: str = "") -> None:
-        """Queue an event originating from SwiftUI."""
+        """Queue an event as if SwiftUI had sent it (tests, deep links)."""
         self._events.append((str(widget_id), str(kind), str(value)))
 
     def next_event(self, timeout_ms: int = -1) -> tuple[str, str, str] | None:
+        """The next UI event: queued, native, injected — in that order.
+
+        ``None`` ends the event loop (see ``App._event_loop``), so the timeout
+        answer matters: a native queue returns ``None`` on a timeout and the
+        loop then shuts the app down. On iOS the loop is only entered once the
+        app is running, and the interpreter is shut down deliberately, so this
+        matches the Android contract.
+        """
         if self._events:
             return self._events.pop(0)
-        res = self._invoke("PythonRuntime", "popEvent", int(timeout_ms), default=None)
-        if isinstance(res, (tuple, list)) and len(res) == 3:
-            return str(res[0]), str(res[1]), str(res[2])
+        if self._event_source is not None:
+            event = self._event_source(int(timeout_ms))
+            if isinstance(event, (tuple, list)) and len(event) == 3:
+                return str(event[0]), str(event[1]), str(event[2])
+            return None
+        if self._native is not None:
+            return self._native.next_event(int(timeout_ms))
         return None
 
     # -- System & Dialogs --------------------------------------------------
@@ -83,15 +160,38 @@ class IosBridge(Bridge):
     def copy_to_clipboard(self, text: str) -> bool:
         return bool(self._invoke("IosSystem", "copyClipboard", text, default=False))
 
+    def clipboard_text(self) -> str:
+        """What the pasteboard holds; empty when the platform does not say."""
+        return str(self._invoke("IosSystem", "clipboardText", default="") or "")
+
     def share(self, text: str = "", url: str = "", subject: str = "") -> bool:
         return bool(self._invoke("IosSystem", "share", text, url, subject, default=False))
 
     def pick_file(self, accept: str = "*/*", *, multiple: bool = False) -> list[PickedFile]:
         res = self._invoke("IosPicker", "pickFile", accept, bool(multiple), default=[])
-        return [PickedFile(path=str(item)) for item in res] if isinstance(res, list) else []
+        if not isinstance(res, list):
+            return []
+        picked: list[PickedFile] = []
+        for item in res:
+            if isinstance(item, dict):
+                # The Swift side reports path + display name + size, which is
+                # what PickedFile documents; a bare string is the old contract.
+                picked.append(
+                    PickedFile(
+                        path=str(item.get("path", "")),
+                        name=str(item.get("name", "")),
+                        size=int(item.get("size", -1) or -1),
+                        mime=str(item.get("mime", "")),
+                    )
+                )
+            else:
+                picked.append(PickedFile(path=str(item)))
+        return picked
 
     # -- Notifications & Haptics & Permissions -----------------------------
     def ensure_channel(self, channel_id: str, channel_name: str, importance: int) -> None:
+        # iOS has no notification channels: the call is kept so app code stays
+        # portable, and the notification itself carries the title and body.
         self._invoke("IosNotifications", "ensureChannel", channel_id, channel_name, int(importance))
 
     def notify(self, spec: NotificationSpec) -> None:
@@ -105,6 +205,9 @@ class IosBridge(Bridge):
 
     def cancel_notification(self, notification_id: int) -> None:
         self._invoke("IosNotifications", "cancel", int(notification_id))
+
+    def notifications_enabled(self) -> bool:
+        return bool(self._invoke("IosNotifications", "enabled", default=False))
 
     def vibrate(self, milliseconds: int, amplitude: int = -1) -> None:
         self._invoke("IosHaptics", "impact", int(milliseconds), int(amplitude))

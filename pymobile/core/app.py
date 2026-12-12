@@ -365,6 +365,14 @@ class App:
     is light or dark, as described by :attr:`Theme.is_dark`.
     """
 
+    #: Event kinds the platform sends that are *not* widget interactions. They
+    #: are module constants (``app.WAKE_EVENT``) and used to be reachable only
+    #: through that name; a front end written elsewhere — the SwiftUI host, for
+    #: one — could not spell them from the public API and had to hard-code the
+    #: strings. Exposed here so both read from one place.
+    WAKE_EVENT = WAKE_EVENT
+    LIFECYCLE_EVENT = LIFECYCLE_EVENT
+
     def __init__(
         self,
         name: str = "PyMobile App",

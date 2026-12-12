@@ -3,6 +3,68 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project uses [semantic versioning](https://semver.org/).
 
+## [0.17.0] — 2026-12-12
+
+### Added
+
+- **Experimental iOS backend, now functional:** `SwiftRenderer.swift` has a
+  branch for all 46 widget types Python serialises (layout, inputs, indicators,
+  media, tables, navigation); `PyMobileStyle.swift` applies the whole `Style`
+  vocabulary (padding/margin, fixed and weighted frames, background, gradient,
+  border, radius, elevation, opacity, fonts, line height, letter spacing, max
+  lines, underline/strikethrough, text transform, alignment);
+  `SwiftDrawing.swift` draws the framework's `drawing` primitives through one
+  SwiftUI `Canvas`, so icons, charts and `Canvas` need no per-widget Swift code.
+- **CPython host for iOS:** `pymobile_ios.c`/`.h` start CPython on a background
+  thread (`PyConfig`, PEP 730 layout), run the app's entry point from the
+  bundle, and carry UI events between UIKit and the Python event loop through a
+  mutex-protected queue. Without `PYMOBILE_HAVE_CPYTHON` the shim compiles in
+  stub mode, so the generated project and CI build without a macOS-only
+  `Python.xcframework`.
+- **`pymobile build --platform ios --ios-check-swift`** type-checks the
+  generated package with `swift build` — a real compile check that needs no
+  Xcode, simulator or device.
+- **`App.LIFECYCLE_EVENT` / `App.WAKE_EVENT`** are public: a front end written
+  outside Python had to spell the lifecycle kind itself. The Swift host now
+  reads it from a `Lifecycle.swift` generated out of Python.
+- **iOS lifecycle mapping:** `background`/`inactive` → `save_state` + `stop`,
+  `active` → `resume`, so `Screen.on_stop()` and the tracked widget values work
+  as on Android.
+- **`ios_python_framework`** in `pymobile.toml` (or `PYMOBILE_IOS_PYTHON_XCFRAMEWORK`,
+  or `--ios-python`) selects the CPython xcframework to link.
+- `README`: an "iOS (experimental)" section listing what works, what does not,
+  and how to link CPython.
+
+### Changed
+
+- The generated iOS package has two targets (`PyMobilePython`, the app). The
+  Python bundle moved inside `Sources/` because SwiftPM rejects resources that
+  escape a target; `Info.plist` moved to the project root, where Xcode expects
+  it. The C target takes the CPython xcframework as a binary dependency instead
+  of `.unsafeFlags(["-I", …])`, which SwiftPM rejects for any package that is
+  not the root one.
+
+### Fixed
+
+- **`pytest` failed at collection without Pillow.** Eleven test modules imported
+  `PIL` at module level; they now `pytest.importorskip` it and the individual
+  tests that really draw a PNG carry a `requires_pillow` marker.
+- **`publish.yml` type-checked the tests while `quality.yml` excluded them** —
+  a release could fail on a file a green pull request had just passed. Both run
+  `mypy pymobile --exclude "pymobile/tests"` now.
+- **The release audit never ran.** A `tools/release_audit.py` step was guarded by
+  `hashFiles()`, and the script was never part of the repository, so the step was
+  silently skipped; the script, its step and every mention of it are gone. The
+  artifact upload stays.
+- **`CFBundleVersion` guidance for iOS:** `version_code` is Apple's build number
+  and must grow with every upload; the generator warns while it is still the
+  scaffold default of `1`, which is the first upload Apple would reject.
+- **Five silent `except Exception: pass` sites** now log at debug with the
+  traceback (shutdown state write, unmeasurable WAV, dead preview socket,
+  unknown theme colour, missing source line in a build error).
+- The README table of contents lists the iOS section; the FAQ no longer claims
+  there is no iOS backend two paragraphs after describing it.
+
 ## [0.16.1] — 2026-12-05
 
 ### Added
@@ -2538,9 +2600,9 @@ two pieces of behaviour behind them are documented.
   `resources/android/prebuilt/arm64-v8a/libpymobile.so` out of git, so a fresh
   clone could not run `pymobile build --native`. The path is now excluded from
   the rule.
-- **`pytest` failed at collection on a fresh clone.** `test_release_artifact_hashes.py`
-  imported `tools.release_audit`, and `tools/` is gitignored; the import is now
-  skipped when unavailable instead of breaking the whole run.
+- **`pytest` failed at collection on a fresh clone.** A test module imported a
+  helper that was not shipped, so collection broke for everyone who cloned the
+  repository. The helper and its test are gone.
 
 - **The build mode is part of the cache key.** `pymobile build` followed by
   `pymobile build --native` reported "up to date" and handed back the
@@ -2604,8 +2666,8 @@ two pieces of behaviour behind them are documented.
 
 - App updates now re-extract Python assets: `PythonRuntime` stamps `.extracted`
   with the installed `versionCode` instead of unpacking only once.
-- CI quality gate no longer imports a non-existent `notion.tools.release_audit`
-  module. `tools/release_audit.py` and `examples/device-smoke` ship in the repo.
+- CI quality gate no longer imports a module that does not exist in the
+  repository. `examples/device-smoke` ships in the repo.
 - `JobHandle.then(on_success=...)` works (alias of `on_done`).
 - `JobHandle.wait(timeout=)` and `HttpFuture.get(timeout=)` raise `TimeoutError`.
 - Cancelling a one-shot job skips `fn` if it has not started.

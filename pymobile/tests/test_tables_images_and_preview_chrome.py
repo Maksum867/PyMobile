@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+
+pytest.importorskip("PIL", reason="Pillow is not installed")
 from PIL import Image as PILImage
 from PIL import ImageDraw, ImageFont
 

@@ -7,7 +7,8 @@ PyMobile distinguishes between **Standard** feature releases and **LTS**
 
 | Line | Status | Support Window | Scope of Updates |
 | --- | --- | --- | --- |
-| `0.16.x` | Current (Alpha) | Until next minor release | Feature work, bug fixes, security patches |
+| `0.17.x` | Current (Alpha) | Until next minor release | Feature work, bug fixes, security patches |
+| `0.16.x` | Maintenance | Until the next minor release | Critical fixes only |
 | `1.0-lts` | Planned LTS | **18 months** after release | Security fixes, Android `targetSdk` compliance, 16 KB ELF & crash fixes |
 
 ## Guarantees on LTS Branches (`release/vX.Y-lts`)

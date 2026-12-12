@@ -25,7 +25,10 @@ jobs:
           python -m pip install -e ".[dev]"
           python -m pytest
           python -m ruff check pymobile
-          python -m mypy pymobile
+          # The same command the Quality workflow runs. Without --exclude this
+          # job type-checked pymobile/tests too, so a release could fail on a
+          # file a green pull request had just passed.
+          python -m mypy pymobile --exclude "pymobile/tests"
           python -m pymobile.compiler.rebuild_dex --check
       - run: python -m build
       # Never push an artifact whose metadata PyPI would reject anyway.

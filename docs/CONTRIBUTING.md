@@ -203,9 +203,7 @@ gates.
 - The [Quality workflow](../.github/workflows/quality.yml) runs a mandatory
   Python matrix plus a Windows venv job. A separate pre-release interpreter job
   is allowed to fail and never substitutes for a mandatory job.
-- The pre-release job's `tools/release_audit.py` step is conditional and runs
-  only if that file exists in the checkout; it is not a required release gate.
-  The Android diagnostics upload is best-effort (`if-no-files-found: warn`) and
+- The Android diagnostics upload is best-effort (`if-no-files-found: warn`) and
   warns instead of failing when no device artifacts were produced.
 - Every third-party action is pinned to a commit SHA, with the release it came
   from in a trailing comment (`# v4.1.7`). A tag is a moving target: whoever

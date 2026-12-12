@@ -1,14 +1,23 @@
 """Experimental iOS backend: SwiftUI renderer host + CPython iOS project scaffolding.
 
+The generated project is a two-target SwiftPM package:
+
+* ``Sources/PyMobilePython`` — ``pymobile_ios.c``, the C shim that embeds
+  CPython on a background thread and carries events between it and SwiftUI;
+* ``Sources`` — the SwiftUI host and the JSON-tree renderer.
+
 .. warning::
-    This backend is **experimental / raw** and intended only for early
-    verification on iOS devices and simulators. Native compilation into an
-    ``.app`` or ``.ipa`` requires macOS, Xcode, and a linked CPython iOS
-    ``Python.xcframework`` (PEP 730).
+    This backend is **experimental** and intended for verification on iOS
+    devices and simulators, not for the App Store. Building an ``.app`` or
+    ``.ipa`` requires macOS, Xcode and a linked CPython iOS
+    ``Python.xcframework`` (PEP 730). Without the framework the C shim compiles
+    in stub mode: the project still builds and launches on a simulator, and
+    reports what is missing instead of failing to compile.
 """
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 import shutil
@@ -16,6 +25,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ...core.app import LIFECYCLE_EVENT
 from ...core.config import ProjectConfig
 from ..collector import collect_sources
 from .native import _DESKTOP_ONLY_FRAMEWORK
@@ -45,6 +55,9 @@ class IosToolchainStatus:
     swift: str | None
     ready_for_compile: bool
     warnings: tuple[str, ...] = ()
+    #: Path to the CPython ``Python.xcframework`` the project will link, if one
+    #: was found next to the project or in ``PYMOBILE_IOS_PYTHON_XCFRAMEWORK``.
+    python_framework: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +72,26 @@ class IosBuildResult:
     packaged_files: int
     experimental: bool = True
     compiled_app: Path | None = None
+    #: The C shim sources that embed CPython (``.c`` and ``.h``).
+    native_files: tuple[Path, ...] = ()
+    #: The file the Swift runtime runs first, relative to the copied app.
+    entry_file: str = "main.py"
+    #: Whether a CPython ``Python.xcframework`` was found and copied in.
+    python_framework: Path | None = None
     warnings: tuple[str, ...] = field(default_factory=lambda: (EXPERIMENTAL_IOS_WARNING,))
+
+
+def _render_template(text: str, **values: object) -> str:
+    """Substitute ``{name}`` placeholders without ``str.format``.
+
+    ``Package.swift`` is Swift source and full of braces (closures, string
+    interpolation); formatting it would either fail on the first ``{`` or
+    require escaping every one of them. A plain replacement of the known
+    placeholders leaves the Swift code untouched.
+    """
+    for key, value in values.items():
+        text = text.replace("{" + key + "}", str(value))
+    return text
 
 
 def _sanitize_target_name(name: str) -> str:
@@ -117,13 +149,33 @@ class IosBackend:
             )
         elif not xcodebuild:
             warns.append("`xcodebuild` not found on PATH; install Xcode to compile for iOS.")
+        framework = self._find_python_framework_default()
+        if framework is None:
+            warns.append(
+                "no CPython Python.xcframework found: the app will build and launch "
+                "in stub mode. Set PYMOBILE_IOS_PYTHON_XCFRAMEWORK to link one."
+            )
         return IosToolchainStatus(
             is_macos=is_mac,
             xcodebuild=xcodebuild,
             swift=swift,
             ready_for_compile=bool(is_mac and xcodebuild),
             warnings=tuple(warns),
+            python_framework=framework,
         )
+
+    @staticmethod
+    def _find_python_framework_default() -> Path | None:
+        """The framework the toolchain check reports: the env var only.
+
+        A project-level path is not known here (this runs before a project is
+        read), and guessing one would report a state the build will not have.
+        """
+        value = os.environ.get("PYMOBILE_IOS_PYTHON_XCFRAMEWORK", "")
+        if not value:
+            return None
+        path = Path(value).expanduser()
+        return path if path.is_dir() else None
 
     def generate_project(
         self,
@@ -133,7 +185,10 @@ class IosBackend:
         """Generate an experimental SwiftUI + CPython iOS project directory."""
         out_root = (output_dir or (config.output_path / "ios")).resolve()
         sources_dir = out_root / "Sources"
-        resources_dir = out_root / "Resources"
+        # SwiftPM refuses resource paths that escape a target's directory, so
+        # the bundle lives *inside* Sources and is declared as `Resources/…`.
+        # Info.plist stays at the project root, where Xcode expects it.
+        resources_dir = sources_dir / "Resources"
         bundle_dir = resources_dir / "AppBundle"
         sources_dir.mkdir(parents=True, exist_ok=True)
         bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -143,26 +198,52 @@ class IosBackend:
         min_ver = config.ios_min_version or "16.0"
         min_major = min_ver.split(".", 1)[0] or "16"
 
-        # Copy Swift host templates.
+        # Copy every Swift source the renderer is split into. Listing the
+        # directory instead of naming files keeps a new renderer module from
+        # being silently left out of the generated project. Templates (``.swift
+        # .template``) are rendered below instead of copied verbatim.
         swift_outputs: list[Path] = []
-        for fname in ("PyMobileApp.swift", "SwiftRenderer.swift", "PythonRuntime.swift"):
-            src = _IOS_RESOURCES / fname
-            dst = sources_dir / fname
+        for src in sorted(_IOS_RESOURCES.glob("*.swift")):
+            dst = sources_dir / src.name
             dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
             swift_outputs.append(dst)
+
+        # The lifecycle event kind comes from Python, not from a string typed
+        # into the Swift host: App.LIFECYCLE_EVENT is what the event loop
+        # compares against, and two copies of it would drift.
+        lifecycle_tpl = (_IOS_RESOURCES / "Lifecycle.swift.template").read_text(encoding="utf-8")
+        lifecycle_path = sources_dir / "Lifecycle.swift"
+        lifecycle_path.write_text(
+            _render_template(lifecycle_tpl, lifecycle_event=LIFECYCLE_EVENT),
+            encoding="utf-8",
+        )
+        swift_outputs.append(lifecycle_path)
+
+        # The CPython shim: a real SwiftPM target with a public header, so the
+        # Swift side can call it without importing Python.h.
+        python_target = sources_dir / "PyMobilePython"
+        (python_target / "include").mkdir(parents=True, exist_ok=True)
+        native_outputs: list[Path] = []
+        for fname, destination in (
+            ("pymobile_ios.c", python_target / "pymobile_ios.c"),
+            ("pymobile_ios.h", python_target / "include" / "pymobile_ios.h"),
+        ):
+            shutil.copy2(_IOS_RESOURCES / fname, destination)
+            native_outputs.append(destination)
 
         # Render Package.swift and Info.plist.
         pkg_tpl = (_IOS_RESOURCES / "Package.swift.template").read_text(encoding="utf-8")
         pkg_path = out_root / "Package.swift"
         pkg_path.write_text(
-            pkg_tpl.format(target_name=target_name, ios_min_major=min_major),
+            _render_template(pkg_tpl, target_name=target_name, ios_min_major=min_major),
             encoding="utf-8",
         )
 
         plist_tpl = (_IOS_RESOURCES / "Info.plist.template").read_text(encoding="utf-8")
-        plist_path = resources_dir / "Info.plist"
+        plist_path = out_root / "Info.plist"
         plist_path.write_text(
-            plist_tpl.format(
+            _render_template(
+                plist_tpl,
                 app_name=config.name,
                 bundle_id=bundle_id,
                 target_name=target_name,
@@ -180,6 +261,12 @@ class IosBackend:
         collected = collect_sources(
             config.source_path, config.entrypoint_path, exclude=config.exclude
         )
+        # PythonRuntime starts `entry_file`; it is relative to the copied app so
+        # a project with a nested entry point does not need a Swift change.
+        try:
+            entry_file = collected.entrypoint.resolve().relative_to(collected.root).as_posix()
+        except ValueError:  # an entry point outside source_dir: keep the name
+            entry_file = Path(config.entrypoint_path).name
         for item in collected.files:
             rel = item.relative_to(collected.root)
             dest = app_src_dst / rel
@@ -203,6 +290,38 @@ class IosBackend:
             shutil.copy2(py_file, dest)
 
         packaged_count = len(collected.files) + sum(1 for _ in fw_dst.rglob("*.py"))
+
+        # CPython itself: copied in only when the caller pointed at a real
+        # `Python.xcframework` (or left one next to the project). Without it the
+        # generated project builds in stub mode and says so at launch, which is
+        # an honest report instead of a link error nobody can read.
+        framework_src = self._find_python_framework(config, out_root)
+        framework_dst: Path | None = None
+        if framework_src is not None:
+            framework_dst = out_root / "Python.xcframework"
+            if framework_src.resolve() != framework_dst.resolve():
+                if framework_dst.exists():
+                    shutil.rmtree(framework_dst)
+                shutil.copytree(framework_src, framework_dst, symlinks=True)
+
+        warns = [EXPERIMENTAL_IOS_WARNING]
+        if config.version_code <= 1:
+            # Apple rejects a re-used build number, and CFBundleVersion defaults
+            # to 1 in every scaffold: this is the first upload that would fail,
+            # so say it while the project is being generated.
+            warns.append(
+                "version_code is 1 (the scaffold default). iOS uses it as "
+                "CFBundleVersion, which must grow with every TestFlight or App "
+                "Store upload; bump `version_code` in pymobile.toml before you "
+                "upload the same app again."
+            )
+        if framework_dst is None:
+            warns.append(
+                "no CPython Python.xcframework: the project builds in stub mode and "
+                "reports at launch that Python is missing. Set "
+                "PYMOBILE_IOS_PYTHON_XCFRAMEWORK (or pass --ios-python) to link one."
+            )
+
         return IosBuildResult(
             project_dir=out_root,
             swift_files=tuple(swift_outputs),
@@ -211,8 +330,55 @@ class IosBackend:
             bundle_dir=bundle_dir,
             packaged_files=packaged_count,
             experimental=True,
-            warnings=(EXPERIMENTAL_IOS_WARNING,),
+            native_files=tuple(native_outputs),
+            entry_file=entry_file,
+            python_framework=framework_dst,
+            warnings=tuple(warns),
         )
+
+    @staticmethod
+    def _find_python_framework(config: ProjectConfig, out_root: Path) -> Path | None:
+        """Locate CPython's ``Python.xcframework`` for this project.
+
+        Order: an explicit ``ios_python_framework`` in ``pymobile.toml``, then
+        ``PYMOBILE_IOS_PYTHON_XCFRAMEWORK``, then one dropped next to the
+        project or into ``~/Library/Python``-style toolchains is *not* guessed —
+        two sources are enough, and a wrong guess would link the host macOS
+        Python into an iOS app.
+        """
+        candidates: list[Path] = []
+        configured = getattr(config, "ios_python_framework", "") or ""
+        if configured:
+            candidates.append(Path(configured).expanduser())
+        env_value = os.environ.get("PYMOBILE_IOS_PYTHON_XCFRAMEWORK", "")
+        if env_value:
+            candidates.append(Path(env_value).expanduser())
+        for candidate in candidates:
+            if candidate.is_dir():
+                return candidate
+        return None
+
+    def check_swift(self, project_dir: Path) -> str | None:
+        """Type-check the generated package with ``swift build``, if possible.
+
+        Returns ``None`` when the sources compile (or when there is no Swift
+        toolchain to try), and the compiler output when they do not. This is the
+        one check that can catch a mistake the contract tests cannot see, and it
+        needs no simulator — only a Swift toolchain, which a Mac has even
+        without Xcode selected.
+        """
+        swift = shutil.which("swift")
+        if swift is None:
+            return None
+        proc = subprocess.run(
+            [swift, "build", "--package-path", str(project_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return None
+        return (proc.stderr or proc.stdout or "").strip()
 
     def build(
         self,
@@ -220,13 +386,23 @@ class IosBackend:
         output_dir: Path | None = None,
         *,
         compile_xcode: bool = False,
+        check_swift: bool = False,
         destination: str = "generic/platform=iOS Simulator",
     ) -> IosBuildResult:
         """Generate the iOS project and optionally invoke ``xcodebuild`` on macOS."""
         result = self.generate_project(config, output_dir=output_dir)
         status = self.check_toolchain()
-        warnings = list(status.warnings)
+        # The toolchain check and the generator both notice a missing CPython.
+        # Keep the generator's message: it names the flag that fixes it.
+        warnings = [warning for warning in status.warnings if "stub mode" not in warning] + list(
+            result.warnings
+        )
         compiled_app: Path | None = None
+
+        if check_swift:
+            failure = self.check_swift(result.project_dir)
+            if failure:
+                raise RuntimeError("the generated Swift package does not compile:\n" + failure)
 
         if compile_xcode:
             if not status.ready_for_compile or not status.xcodebuild:
@@ -234,6 +410,10 @@ class IosBackend:
                     "Cannot compile iOS app: xcodebuild on macOS is required. "
                     f"Generated Xcode/SwiftPM project is available at {result.project_dir}."
                 )
+            # A simulator scheme compiles the Swift package; it does not need
+            # CPython linked. `-scheme` must name the library target because
+            # the package declares no executable, so the shim is built and the
+            # Swift side is type-checked, which is the part that used to drift.
             derived = result.project_dir / "DerivedData"
             cmd = [
                 status.xcodebuild,
@@ -245,8 +425,16 @@ class IosBackend:
                 str(derived),
                 "build",
             ]
+            env = dict(os.environ)
+            if result.python_framework is not None:
+                env["PYMOBILE_IOS_PYTHON_XCFRAMEWORK"] = str(result.python_framework)
             proc = subprocess.run(
-                cmd, cwd=result.project_dir, capture_output=True, text=True, check=False
+                cmd,
+                cwd=result.project_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
             )
             if proc.returncode != 0:
                 raise RuntimeError(f"xcodebuild failed: {proc.stderr or proc.stdout}")
@@ -261,5 +449,8 @@ class IosBackend:
             packaged_files=result.packaged_files,
             experimental=True,
             compiled_app=compiled_app,
+            native_files=result.native_files,
+            entry_file=result.entry_file,
+            python_framework=result.python_framework,
             warnings=tuple(dict.fromkeys(warnings)),
         )

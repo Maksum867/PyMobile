@@ -1,6 +1,58 @@
 // swift-tools-version: 5.9
 // Experimental PyMobile iOS SwiftPM manifest.
+//
+// Two targets:
+//   PyMobilePython — the C shim that embeds CPython (Sources/PyMobilePython/pymobile_ios.c);
+//   the app target — the SwiftUI host and renderer that talks to it.
+//
+// CPython itself is not a SwiftPM dependency: it ships as Apple's
+// `Python.xcframework` (PEP 730). Without it the shim compiles in stub mode and
+// the app builds and launches with an explanation of what is missing, which
+// keeps CI and a plain checkout working without a macOS-only binary download.
+//
+// To link CPython: put `Python.xcframework` inside this directory and set
+//   PYMOBILE_IOS_PYTHON_XCFRAMEWORK=Python.xcframework
+// SwiftPM wants a package-relative binary path, so an absolute one inside the
+// package is shortened below instead of being rejected.
 import PackageDescription
+import Foundation
+
+func packageRelative(_ path: String) -> String {
+    let root = FileManager.default.currentDirectoryPath
+    var absolute = path
+    if !absolute.hasPrefix("/") {
+        absolute = (root as NSString).appendingPathComponent(path)
+    }
+    absolute = (absolute as NSString).standardizingPath
+    if absolute.hasPrefix(root + "/") {
+        return String(absolute.dropFirst(root.count + 1))
+    }
+    return path
+}
+
+let pythonFramework = ProcessInfo.processInfo.environment["PYMOBILE_IOS_PYTHON_XCFRAMEWORK"] ?? ""
+let hasPython = !pythonFramework.isEmpty
+
+var targetDependencies: [Target.Dependency] = ["PyMobilePython"]
+var linkerSettings: [LinkerSetting] = []
+var swiftSettings: [SwiftSetting] = []
+// The C target is the one that includes Python.h, so *it* takes the binary
+// dependency: SwiftPM then puts the xcframework's headers on the include path.
+// The earlier version passed `-I` through `.unsafeFlags`, which works for an
+// app built on its own but makes the package unusable as a dependency
+// (SwiftPM rejects unsafe flags in any package that is not the root one).
+var pythonDependencies: [Target.Dependency] = []
+var pythonCSettings: [CSetting] = []
+
+if hasPython {
+    pythonDependencies.append(.binaryTarget(name: "Python", path: packageRelative(pythonFramework)))
+    pythonCSettings.append(.define("PYMOBILE_HAVE_CPYTHON"))
+    // Declaring the binary target is enough: SwiftPM puts the headers of a
+    // binary target on the include path of everything that depends on it.
+    // The app target only ever talks to the C shim, so it needs nothing.
+    linkerSettings.append(.linkedLibrary("python3.13"))
+    swiftSettings.append(.define("PYMOBILE_HAVE_CPYTHON"))
+}
 
 let package = Package(
     name: "{target_name}",
@@ -12,11 +64,25 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "PyMobilePython",
+            dependencies: pythonDependencies,
+            path: "Sources/PyMobilePython",
+            publicHeadersPath: "include",
+            cSettings: pythonCSettings
+        ),
+        .target(
             name: "{target_name}",
+            dependencies: targetDependencies,
             path: "Sources",
+            exclude: ["PyMobilePython"],
             resources: [
-                .copy("../Resources/AppBundle")
-            ]
+                // Inside the target on purpose: SwiftPM rejects a resource
+                // path that escapes its target directory, and the Python
+                // sources have to ship *with* the app.
+                .copy("Resources/AppBundle")
+            ],
+            swiftSettings: swiftSettings,
+            linkerSettings: linkerSettings
         )
     ]
 )

@@ -183,7 +183,9 @@ def _flush_on_exit(state: _StoreState) -> None:
                 os.fsync(handle.fileno())
             os.replace(temp_name, state.path)
     except Exception:  # pragma: no cover - shutdown path, nothing else to do
-        pass
+        # A state write that fails while the process is going away cannot be
+        # reported to anyone; the traceback at least reaches the log.
+        _log.debug("could not write the widget state during shutdown", exc_info=True)
 
 
 DEFAULT_STORE_FILENAME = "pymobile_store.json"

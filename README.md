@@ -30,7 +30,7 @@ Write a declarative UI, run one command, install the APK on your phone.
 > open.
 >
 > Good fit for personal apps, internal tools, prototypes and learning. If you
-> depend on it, pin an exact version (`pymobile-framework==0.16.1`) and read the
+> depend on it, pin an exact version (`pymobile-framework==0.17.0`) and read the
 > changelog before upgrading. What may change, and how much notice you get, is
 > written down in the
 > [versioning and deprecation policy](#versioning-and-deprecation-policy). Bug
@@ -123,6 +123,7 @@ the JDK for you.
 - [Desktop preview](#desktop-preview)
 - [CLI reference](#cli-reference)
 - [Extending the framework](#extending-the-framework)
+- [iOS (experimental)](#ios-experimental)
 - [Limitations](#limitations)
 - [Known issues](#known-issues)
 - [Versioning and deprecation policy](#versioning-and-deprecation-policy)
@@ -146,7 +147,26 @@ the JDK for you.
 
 Verified on a physical device running Android 14.
 
-### What is new in 0.16.1
+### What is new in 0.17.0
+
+- **The experimental iOS backend now runs the app:** every widget type the tree
+  carries has a SwiftUI branch (was 13 of 46), the whole `Style` vocabulary is
+  applied, and icons, charts and `Canvas` are drawn from the framework's own
+  drawing primitives. `pymobile_ios.c` embeds CPython on a background thread
+  with an event queue between UIKit and the Python event loop; without a
+  `Python.xcframework` it compiles in stub mode and says what is missing.
+  SwiftUI scene phases are mapped onto `App`'s `save_state`/`stop`/`resume`, and
+  `--ios-check-swift` type-checks the generated package with `swift build`.
+- **The test suite runs without Pillow:** eleven modules imported `PIL` at
+  module level, so `pytest` failed at collection for anyone who installed the
+  framework with a plain `pip install -e .`. They now skip, like the `segno` and
+  `numpy` tests already did.
+- **CI and release parity:** the publish workflow type-checked the tests while
+  the Quality workflow excluded them; both run the same command now.
+  `CFBundleVersion` (the project's `version_code`) is documented as Apple's
+  build number and the generator warns while it is still the scaffold default.
+
+### What was new in 0.16.1
 
 - **Lifecycle, state & navigation hardening:** automatic first-frame and multi-screen stack state restoration (with screen-class checking), silent `restore_state()` without spurious callbacks across 25 interactive widgets (preserving cleared prefilled fields and `True -> False` toggles), `app.orientation` / `app:orientation`, pre-API-28 `save_state`, idempotent `stop`/`destroy`/`resume`, background system-event filtering, `Navigator` rollback/re-entrancy guards, and `ViewOverlays.dispose()` teardown on Android (`MainActivity.onStart`/`onStop`/`onSaveInstanceState`/`onDestroy`).
 - **Memory-leak & stale-handler fixes:** immediate `Scheduler` handle cleanup, mid-dispatch `EventBus` cancellation, weakref `Value`/`Computed` widget bindings, `Computed._sources` reset + `dispose()`, `RateLimited.cancel()` unsubscribe, `Countdown` auto-stop on unmount, expired RPC cleanup in `AndroidBridge`, and full listener release in `App.stop()`.
@@ -3681,7 +3701,7 @@ close the window.
 from pymobile import get_diagnostics
 
 info = get_diagnostics()
-# {"framework_version": "0.16.1", "platform": "android",
+# {"framework_version": "0.17.0", "platform": "android",
 #  "python": "3.14.0", "log_level": "debug", "handlers": [...]}
 ```
 
@@ -4295,12 +4315,96 @@ renderers (the Android `ViewBuilder` facade and its collaborators, `web.py`,
 
 ---
 
+## iOS (experimental)
+
+`pymobile build --platform ios` generates a SwiftPM project that runs the same
+Python app on iOS: CPython on a background thread, a SwiftUI renderer drawing
+the widget tree Python sends. It is **experimental** — for verification on a
+simulator or a registered device, not for the App Store — but it is no longer a
+scaffold: every widget type the framework serialises has a SwiftUI branch.
+
+```bash
+pymobile build --platform ios                    # generate the project
+pymobile build --platform ios --ios-check-swift  # … and type-check it (needs `swift`, no Xcode)
+pymobile build --platform ios --xcode-build      # … and compile it (macOS + Xcode)
+pymobile build --platform ios --ios-python /path/to/Python.xcframework
+```
+
+The generated project has two targets:
+
+| Target | What it is |
+|---|---|
+| `Sources/PyMobilePython` | `pymobile_ios.c`, the C shim: starts CPython, runs the entry point, carries events |
+| `Sources` | the SwiftUI host, the renderer, the style/theme/drawing modules |
+
+### What works
+
+- **Every widget type the tree carries** — layout (`Column`, `Row`, `Grid`,
+  `Wrap`, `ScrollView`, `Stack`, `List`, `Dialog`), text and buttons, inputs
+  (`TextInput`, `SearchBar`, `Switch`, `Checkbox`, `Slider`, `RangeSlider`,
+  `Stepper`, `Dropdown`, `RatingBar`, `DatePicker`, `TimePicker`), indicators
+  (`ProgressBar`, `ProgressText`, `Badge`, `Skeleton`), media (`Image`, `Avatar`),
+  navigation (`SegmentedButtons`, `BottomNavigation`, `RadioGroup`, `PageView`,
+  `Link`) and data (`DataTable`, `ListTile`, `Chip`).
+- **Icons, charts and `Canvas`** — the Python side resolves them into drawing
+  primitives and one SwiftUI `Canvas` draws `line`, `path`, `rect`, `circle`,
+  `polygon`, `sector` and `text`. A new chart kind needs no Swift change.
+- **Styles** — padding, margin, fixed and weighted sizes, background, gradient,
+  border, corner radius, elevation, opacity, font size/family/weight/italic,
+  line height, letter spacing, max lines, underline, strikethrough, alignment.
+- **The event loop** — a control reports `press`, `toggle`, `change`, `select`,
+  `submit` or `swipe`, and `App` handles it exactly as on Android.
+- **Platform services** through `IosBridge`: clipboard (read and write), share,
+  URL opening, file picking with real metadata, haptics, notifications,
+  permissions, Keychain secrets, device/battery/network info, biometrics.
+
+`pymobile/tests/test_ios_renderer_contracts.py` holds the renderer to Python's
+own widget registry, so a widget added to the framework fails a test instead of
+silently disappearing on the phone.
+
+### What does not work yet
+
+- **App Store packaging** — no icons, launch screen, signing assets or archive
+  step; an `.ipa` is not produced.
+- **Native plugins, hot reload, crash reporting/ANR, the wheel registry** — all
+  Android-only. `IosBridge.native_widgets` stays `false` so the framework does
+  not promise them.
+- **A live compile in CI** — the Swift sources are checked by parsing contracts,
+  not by compiling: GitHub Actions has no macOS runner for this project. On a Mac
+  run `--ios-check-swift` (a `swift build`, no simulator needed) before trusting
+  a renderer change.
+- **Lifecycle completeness** — `background`/`inactive` and `active` are mapped
+  onto `App`'s `save_state`/`stop`/`resume` events, so `Screen.on_stop()` and the
+  tracked widget values behave as on Android. iOS memory warnings and
+  `applicationWillTerminate` are not forwarded yet.
+- **App Store build numbers** — `CFBundleVersion` is the project's
+  `version_code`, which Apple requires to grow with every upload; the build
+  warns while it is still the scaffold default of `1`.
+
+### Linking CPython
+
+The C shim compiles in two modes. Without `PYMOBILE_HAVE_CPYTHON` it is a stub:
+the project builds, launches on a simulator and shows what is missing. To get a
+working interpreter, give the backend Apple's CPython build (PEP 730):
+
+```toml
+# pymobile.toml
+[app]
+ios_python_framework = "/path/to/Python.xcframework"
+```
+
+or `PYMOBILE_IOS_PYTHON_XCFRAMEWORK=/path/to/Python.xcframework`, or
+`--ios-python` for one run. The framework is copied into the project and linked
+by `Package.swift`.
+
 ## Limitations
 
 - **Two Android ABIs: arm64-v8a (phones) and x86_64 (the emulator)**, one per APK —
   `pymobile build --native --abi x86_64`. 32-bit Android devices are not supported.
-  While a minimal, experimental iOS backend (`--platform ios`) now exists, it is
-  only a tiny fraction of what Android supports and must not be relied on.
+  There is an **experimental iOS backend** (`pymobile build --platform ios`) that
+  renders every widget type Python sends, but it is not App Store ready and the
+  Android-only features (native plugins, hot reload, crash reporting, the wheel
+  registry) are absent there. See [iOS (experimental)](#ios-experimental).
 - **APK size is about 16 MB** (11.4 MB with `--minimal-stdlib --no-ssl`),
   dominated by the interpreter and standard library.
 - **Android 7.0 (API 24) minimum.** The python.org build of CPython 3.14
@@ -4508,7 +4612,14 @@ means pip's Scripts directory is not on `PATH`. See
 
 **Which Android devices are supported?**
 Android 7.0 (API 24) or newer, on 64-bit ARM phones (`arm64-v8a`). 32-bit
-devices are not supported. There is no iOS backend. See [Limitations](#limitations).
+devices are not supported. An experimental iOS backend exists but ships nothing
+to the App Store; see [iOS (experimental)](#ios-experimental).
+
+**Can I build for the iPhone?**
+Partly: `pymobile build --platform ios` generates a SwiftUI + CPython project
+that renders the same widget tree, on a simulator or a device. It needs macOS,
+Xcode and a CPython `Python.xcframework`; without the framework it builds in
+stub mode and says so at launch. See [iOS (experimental)](#ios-experimental).
 
 **How do I test on the emulator?**
 Build for the emulator's architecture with `pymobile build --native --abi x86_64`,
