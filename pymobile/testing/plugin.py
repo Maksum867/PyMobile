@@ -62,32 +62,32 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-@pytest.fixture
+@pytest.fixture  # type: ignore[untyped-decorator]
 def pymobile_session(tmp_path: Path) -> Iterator[Session]:
     """An app, a stub bridge and a driver; the app's store is in ``tmp_path``."""
     with app_session(str(tmp_path)) as session:
         yield session
 
 
-@pytest.fixture
+@pytest.fixture  # type: ignore[untyped-decorator]
 def pymobile_app(pymobile_session: Session) -> App:
     """The app under test: created, not running — ``app.run(FirstScreen())``."""
     return pymobile_session.app
 
 
-@pytest.fixture
+@pytest.fixture  # type: ignore[untyped-decorator]
 def pymobile_bridge(pymobile_session: Session) -> StubBridge:
     """The recording stub bridge: ``notifications``, ``calls``, ``last_tree``."""
     return pymobile_session.bridge
 
 
-@pytest.fixture
+@pytest.fixture  # type: ignore[untyped-decorator]
 def pymobile_driver(pymobile_session: Session) -> Driver:
     """Open screens, press widgets, type, go back, follow a route."""
     return pymobile_session.driver
 
 
-@pytest.fixture
+@pytest.fixture  # type: ignore[untyped-decorator]
 def pymobile_snapshot(request: pytest.FixtureRequest, pymobile_session: Session) -> SnapshotChecker:
     """``pymobile_snapshot()`` checks the current screen against its golden text file."""
     update = bool(
@@ -101,7 +101,7 @@ def pymobile_snapshot(request: pytest.FixtureRequest, pymobile_session: Session)
     )
 
 
-@pytest.fixture
+@pytest.fixture  # type: ignore[untyped-decorator]
 def pymobile_png(request: pytest.FixtureRequest, pymobile_session: Session) -> PngSnapshotChecker:
     """``pymobile_png()`` compares the current screen's mockup with a golden PNG.
 

@@ -41,7 +41,7 @@ def _check_rssi(value: Any, owner: str) -> int:
         raise ValueError(
             f"{owner}: rssi must be an int from {RSSI_MIN} to {RSSI_MAX} dBm, got {value!r}"
         )
-    return value
+    return int(value)  # int() is a no-op here; it narrows Any for mypy
 
 
 def _check_optional_rssi(value: Any, owner: str) -> int | None:
@@ -155,7 +155,7 @@ class BatteryLevel(Canvas):
             raise ValueError(
                 f"BatteryLevel: percent must be an int from 0 to 100 or None, got {value!r}"
             )
-        return value
+        return int(value)  # int() is a no-op here; it narrows Any for mypy
 
     def set_level(self, percent: int | None, *, charging: bool = False) -> None:
         """Show a new charge level and redraw."""

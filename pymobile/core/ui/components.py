@@ -12,7 +12,7 @@ import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar, cast
 from urllib.parse import unquote, urlparse
 
 from ...deprecation import ALIASES_DEPRECATED_IN, ALIASES_REMOVED_IN, warn_deprecated
@@ -106,7 +106,16 @@ def _parse_options(options: Sequence[Any]) -> tuple[list[str], list[str]]:
     return values, labels
 
 
-def _alias(kwargs: dict[str, Any], alias: str, name: str, value: Any, default: Any) -> Any:
+_AliasT = TypeVar("_AliasT")
+
+
+def _alias(
+    kwargs: dict[str, Any],
+    alias: str,
+    name: str,
+    value: _AliasT | None,
+    default: _AliasT,
+) -> _AliasT:
     """Resolve a deprecated shorthand keyword (``max=`` for ``maximum=``).
 
     ``value`` is ``None`` when the full name was not passed. Comparing with the
@@ -127,7 +136,7 @@ def _alias(kwargs: dict[str, Any], alias: str, name: str, value: Any, default: A
             removal=ALIASES_REMOVED_IN,
             stacklevel=3,
         )
-        return kwargs.pop(alias)
+        return cast(_AliasT, kwargs.pop(alias))
     return default if value is None else value
 
 
