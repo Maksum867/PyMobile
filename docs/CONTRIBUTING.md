@@ -36,12 +36,14 @@ also read the release gates below.
 The browser preview and the Tk window draw a widget in two places, each split
 by widget family:
 
-- `pymobile/core/ui/web.py` — a `_html_<family>` helper per family, picked
-  through the `_HTML_RENDERERS` table. A helper that draws several kinds keeps
-  one `if kind == ...` guard per kind, so the dispatcher can share it.
-- `pymobile/core/ui/gui.py` — a `_build_<family>` method per family, picked
-  through `_TK_BUILDERS`. It returns `True` when it drew the node and `False`
-  when the node belongs to another guard in the same helper.
+- `pymobile/core/ui/web/render.py` — a `_html_<family>` helper per family,
+  picked through the `_HTML_RENDERERS` table. A helper that draws several kinds
+  keeps one `if kind == ...` guard per kind, so the dispatcher can share it.
+- `pymobile/core/ui/_gui_build.py` — a `_build_<family>` method per family,
+  picked through `_TK_BUILDERS` (which stays in `gui.py`, beside the class). It
+  returns `True` when it drew the node and `False` when the node belongs to
+  another guard in the same helper. The colour and font helpers it calls live
+  in `_gui_paint.py`.
 
 Both take a small `_RenderContext`/`_BuildContext` instead of a dozen
 parameters, so adding a field does not touch every helper.
@@ -54,9 +56,9 @@ CI half that does not need an SDK.
 
 | Step | File | What to add |
 | --- | --- | --- |
-| 1. The widget | `core/ui/components.py`, `controls.py`, `layout.py` or `patterns.py` | the class, its validated properties and `props()` |
+| 1. The widget | `core/ui/components/` (basic, inputs, selection, indicators), `controls.py`, `layout.py` or `patterns/` (forms, navigation, data) | the class, its validated properties and `props()` |
 | 2. The capability row | `core/ui/registry.py`, `WIDGET_CAPABILITIES` | `WidgetCapability("Name", web=True, gui=True)` — `android=` stays `False` until step 5 lands |
-| 3. The previews | `core/ui/web.py`, `core/ui/gui.py`, `core/ui/extras_preview.py` | one helper plus one `_HTML_RENDERERS` / `_TK_BUILDERS` entry |
+| 3. The previews | `core/ui/web/render.py`, `core/ui/_gui_build.py`, `core/ui/extras_preview.py` | one helper plus one `_HTML_RENDERERS` / `_TK_BUILDERS` entry |
 | 4. The text and PNG previews | `core/ui/preview.py`, `core/ui/extras_preview.py` | the ASCII form and, if it draws, `extra_mockup` |
 | 5. The phone | `resources/android/java/ViewBuilder.java` (and a `View*.java` file) | `case "Name":`, then `python -m pymobile.compiler.rebuild_dex` and `--check`; needs javac, d8 and `android.jar`, not an NDK |
 | 6. The evidence | `pymobile/tests/`, `CHANGELOG.md` | a test named for the behaviour, and one line under the release |
@@ -108,11 +110,15 @@ to a merged patch.
    Tk previews and PNG snapshots skip themselves when there is no display or no
    Pillow; a skipped test is not a passed test.
 3. **Find where the change goes.** Most tasks touch one of:
-   - `pymobile/core/ui/components.py`, `controls.py`, `layout.py` — a widget and
+   - `pymobile/core/ui/components/` (basic, inputs, selection, indicators), `controls.py`, `layout.py` — a widget and
      the props it serialises;
-   - `pymobile/core/ui/patterns.py` — a composed widget (card, form, calendar);
-   - `pymobile/core/ui/web.py` and `gui.py` — the browser and Tk previews, one
-     `_html_*` / `_build_*` helper per widget family (see below);
+   - `pymobile/core/ui/patterns/` — a composed widget (card, form, calendar);
+   - `pymobile/core/ui/web/` and `pymobile/core/ui/_gui_build.py` — the browser
+     and Tk previews, one `_html_*` / `_build_*` helper per widget family (see
+     below);
+   - `pymobile/core/app.py` — the application object; its methods live in
+     `_app_render.py`, `_app_state.py` and `_app_jobs.py`, and `app.py` only
+     assembles them;
    - `pymobile/core/bridge/` — what the framework asks the phone for;
    - `pymobile/cli*.py` — one module per command family (`cli_build.py` build,
      `cli_preview.py` preview/dev/watch, `cli_device.py` adb/emulator/install);
@@ -141,8 +147,8 @@ gates.
 | An error message that does not say what to do | the raising module, `pymobile/tests/` | `pytest`, `ruff`, `mypy` |
 | A docstring on a public function | the module, `pymobile/` | `ruff`, `mypy` |
 | A README paragraph that is out of date | `README.md`, `CHANGELOG.md` | read it as a newcomer |
-| A web-preview look that is wrong | `core/ui/web.py`, `core/ui/extras_preview.py` | `pymobile preview --web` |
-| A Tk preview that is wrong | `core/ui/gui.py` | `pymobile run --gui` (needs a display) |
+| A web-preview look that is wrong | `core/ui/web/render.py`, `core/ui/extras_preview.py` | `pymobile preview --web` |
+| A Tk preview that is wrong | `core/ui/_gui_build.py` (drawing), `_gui_paint.py` (colours, fonts) | `pymobile run --gui` (needs a display) |
 | A widget the phone draws wrongly | `resources/android/java/View*.java` | **not** a first task: needs the SDK and a device |
 
 ## Compatibility and adoption

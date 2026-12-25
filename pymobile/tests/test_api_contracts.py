@@ -92,7 +92,9 @@ def test_registry_has_unique_widget_types() -> None:
 
 def test_registry_matches_explicit_renderer_implementations() -> None:
     android = renderer_source()
-    web = (ROOT / "core/ui/web.py").read_text(encoding="utf-8")
+    web = "\n".join(
+        path.read_text(encoding="utf-8") for path in sorted((ROOT / "core/ui/web").glob("*.py"))
+    )
     gui = (ROOT / "core/ui/gui.py").read_text(encoding="utf-8")
     for capability in WIDGET_CAPABILITIES:
         quoted = f'"{capability.type_name}"'

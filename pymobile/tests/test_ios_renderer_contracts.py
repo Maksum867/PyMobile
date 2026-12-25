@@ -32,6 +32,17 @@ def _read(name: str) -> str:
     return (IOS / name).read_text(encoding="utf-8")
 
 
+def _app_source() -> str:
+    """Every Python source that makes up :class:`~pymobile.App`.
+
+    ``App`` is assembled from mixins that live next to ``app.py``, so a contract
+    about what ``App`` handles has to read all of them.
+    """
+    core = Path(pymobile.__file__).resolve().with_name("core")
+    parts = [core / "app.py", *sorted(core.glob("_app_*.py"))]
+    return "\n".join(path.read_text(encoding="utf-8") for path in parts)
+
+
 def _rendered_types() -> set[str]:
     """Every widget type Python can put into a tree.
 
@@ -220,10 +231,7 @@ def test_the_bridge_sends_only_events_the_event_loop_understands() -> None:
     emitted = set(re.findall(r'onEvent\([^)]*?"([a-z_]+)"', _read("SwiftRenderer.swift")))
     assert emitted, "the renderer emits no events at all"
 
-    # Resolve the module, not a working-directory path: an sdist run from any
-    # other directory would otherwise fail with FileNotFoundError.
-    app_source = Path(pymobile.__file__).resolve().with_name("core").joinpath("app.py")
-    handled = set(re.findall(r'kind == "([a-z_]+)"', app_source.read_text(encoding="utf-8")))
+    handled = set(re.findall(r'kind == "([a-z_]+)"', _app_source()))
     # `long_press`, `press`, … are dispatched in one place; anything the Swift
     # side invents (e.g. "input") would silently do nothing on the phone.
     assert emitted <= handled | {"back"}, (
@@ -502,8 +510,7 @@ def test_the_scene_phase_maps_onto_the_events_the_loop_knows() -> None:
     host = _read("PythonRuntime.swift")
     sent = set(re.findall(r'sendLifecycle\("([a-z_]+)"\)', host))
     assert sent == {"save_state", "stop", "resume"}
-    app_source = Path(pymobile.__file__).resolve().with_name("core").joinpath("app.py")
-    source = app_source.read_text(encoding="utf-8")
+    source = _app_source()
     for phase in sent:
         assert f'"{phase}"' in source, f"App._lifecycle does not handle {phase!r}"
 

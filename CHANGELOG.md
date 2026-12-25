@@ -3,6 +3,54 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 the project uses [semantic versioning](https://semver.org/).
 
+## [0.17.1] — 2026-12-25
+
+### Changed
+
+- **The modules that had grown past 1000 lines are split; no behaviour moved.**
+  Each keeps its public API, and every import path that worked in 0.17.0 still
+  resolves — the packages re-export the names the tests and the rest of the
+  framework import.
+  - `core/app.py` (2180 lines) keeps `App.__init__`, `run`/`stop` and the
+    platform passthroughs; rendering and UI event handling move to
+    `_app_render.py`, threads/timers/jobs to `_app_jobs.py`, persistence, secrets
+    and theme to `_app_state.py`, and the module-level helpers to
+    `_app_support.py`. `_app_surface.py` declares the instance attributes and the
+    cross-mixin methods once, so each part type-checks on its own.
+  - `core/ui/components.py` (2121) becomes a package: `basic`, `inputs`,
+    `selection`, `indicators`, `_helpers`.
+  - `core/ui/web.py` (1910) becomes a package: `server`, `css`, `render`,
+    `preview`.
+  - `core/ui/patterns.py` (1835) becomes a package: `forms`, `navigation`,
+    `data`, `_base`.
+  - `core/ui/gui.py` (1710) keeps `GuiPreview`'s lifecycle, patching and
+    dispatch; the `_build_*` methods move to `_gui_build.py`, the colour and font
+    helpers to `_gui_paint.py`, the constants and layout helpers to
+    `_gui_helpers.py`, and `_gui_surface.py` declares the shared surface.
+  - `core/net/http.py` (1631) keeps `HttpClient`; `Response` and `HttpFuture`
+    move to `_http_future.py`, the security policy, redaction and redirect
+    handler to `_http_security.py`, the connection pools, TLS context and body
+    encoding to `_http_transport.py`.
+  - `core/formatting.py` (1512) keeps the functions and `Localized`; the locale
+    tables move to `core/_locale_data.py`.
+- `_DESKTOP_ONLY_FRAMEWORK` lists the new Tk modules (`core/ui/_gui_*.py`) and
+  the browser preview as a directory (`core/ui/web/`), so none of them reach the
+  APK. `test_desktop_tooling_is_not_shipped` matches prefixes instead of exact
+  paths — the old `core/ui/web/` entry was compared against full file paths, so
+  that assertion could not fail.
+
+### Fixed
+
+- **mypy 2.5.0 reported four `no-any-return` errors.** Released after 0.17.0, it
+  narrows a returned `Any` more strictly than 2.4.x: `_alias` in `components.py`
+  returned `Any`, which no longer satisfies the declared widget type, so
+  `maximum`/`minimum` lost their `float`/`int` through the alias lookup. `_alias`
+  is generic over its value type now. mypy 1.x flagged three more sites under the
+  same heading — `int()` in `bluetooth.py` and `bytes()` in `preview.py` narrow
+  an `Any` explicitly, and the six `@pytest.fixture` decorators in
+  `testing/plugin.py` carry `type: ignore[untyped-decorator]` for pytest 9's
+  typing under mypy < 2. The root causes are fixed rather than pinning mypy.
+
 ## [0.17.0] — 2026-12-12
 
 ### Added

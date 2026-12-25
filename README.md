@@ -30,7 +30,7 @@ Write a declarative UI, run one command, install the APK on your phone.
 > open.
 >
 > Good fit for personal apps, internal tools, prototypes and learning. If you
-> depend on it, pin an exact version (`pymobile-framework==0.17.0`) and read the
+> depend on it, pin an exact version (`pymobile-framework==0.17.1`) and read the
 > changelog before upgrading. What may change, and how much notice you get, is
 > written down in the
 > [versioning and deprecation policy](#versioning-and-deprecation-policy). Bug
@@ -147,7 +147,22 @@ the JDK for you.
 
 Verified on a physical device running Android 14.
 
-### What is new in 0.17.0
+### What is new in 0.17.1
+
+- **No behaviour change — the modules that had grown past 1000 lines are split.**
+  `core/app.py` (2180 lines), `core/ui/components.py` (2121), `core/ui/web.py`
+  (1910), `core/ui/patterns.py` (1835), `core/ui/gui.py` (1710),
+  `core/net/http.py` (1631) and `core/formatting.py` (1512) each keep their
+  public API and move the rest into sibling modules: `App` and `GuiPreview` are
+  assembled from mixins, the widget and browser-preview renderers become
+  packages. Every import path that worked in 0.17.0 still works, and the APK
+  still ships the same runtime files — the desktop-only Tk modules stay out.
+- **`mypy` 2.5.0 is clean.** Four `no-any-return` errors appeared in
+  `components.py` after the 0.17.0 release, when the type checker narrowed a
+  returned `Any` more strictly; `_alias` is now generic and the two affected
+  conversions are explicit.
+
+### What was new in 0.17.0
 
 - **The experimental iOS backend now runs the app:** every widget type the tree
   carries has a SwiftUI branch (was 13 of 46), the whole `Style` vocabulary is
@@ -3701,7 +3716,7 @@ close the window.
 from pymobile import get_diagnostics
 
 info = get_diagnostics()
-# {"framework_version": "0.17.0", "platform": "android",
+# {"framework_version": "0.17.1", "platform": "android",
 #  "python": "3.14.0", "log_level": "debug", "handlers": [...]}
 ```
 
