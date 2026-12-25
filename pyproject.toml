@@ -44,6 +44,7 @@ dependencies = [
 [project.optional-dependencies]
 icons = ["Pillow>=10.0"]
 qr = ["segno>=1.6"]
+browser = ["playwright>=1.40"]
 android = ["pyjnius>=1.6"]
 dev = [
     "pytest>=7.4",
@@ -53,6 +54,7 @@ dev = [
     "build>=1.2",
     "twine>=5.0",
     "Pillow>=10.0",
+    "segno>=1.6",
 ]
 
 [project.urls]

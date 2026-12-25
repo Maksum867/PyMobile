@@ -428,7 +428,7 @@ class Storage:
                 f"Could not read the store {self._path}: {exc}",
                 hint="Check the file permissions; the store was left untouched.",
             )
-            error.retryable = True  # type: ignore[attr-defined]
+            error.retryable = True
             raise error from exc
         if text is not None:
             try:
@@ -452,7 +452,7 @@ class Storage:
                 f"The store {self._path} is corrupt ({reason}) and could not be moved aside: {exc}",
                 hint="Fix or remove the file by hand; nothing was overwritten.",
             )
-            error.retryable = True  # type: ignore[attr-defined]
+            error.retryable = True
             raise error from exc
         _log.warning(
             "store %s could not be parsed (%s); it was moved to %s and the store starts empty",

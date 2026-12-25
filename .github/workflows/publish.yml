@@ -25,6 +25,7 @@ jobs:
           python -m pip install -e ".[dev]"
           python -m pytest
           python -m ruff check pymobile
+          python -m ruff format --check pymobile
           # The same command the Quality workflow runs. Without --exclude this
           # job type-checked pymobile/tests too, so a release could fail on a
           # file a green pull request had just passed.

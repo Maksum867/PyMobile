@@ -30,6 +30,11 @@ __all__ = [
 class PyMobileError(Exception):
     """Base class for all PyMobile errors."""
 
+    #: Source line the error points at, when the caller recorded one.
+    line: int | None = None
+    #: Whether a later access may succeed (nothing was read or written).
+    retryable: bool = False
+
     def __init__(self, message: str, *, hint: str | None = None) -> None:
         super().__init__(message)
         self.message = message
