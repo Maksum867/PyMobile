@@ -161,6 +161,12 @@ Verified on a physical device running Android 14.
   `components.py` after the 0.17.0 release, when the type checker narrowed a
   returned `Any` more strictly; `_alias` is now generic and the two affected
   conversions are explicit.
+- **`Bridge.next_event` is part of the base class**, so a custom bridge no
+  longer needs a `type: ignore` to reach it, and `App.run` still enters the UI
+  event loop only when the attribute exists.
+- **The test suites are runnable headlessly:** `xvfb-run -a python -m pytest -q`
+  for the Tk previews, and `pip install -e ".[dev,browser]"` followed by
+  `python -m playwright install chromium` for the Chromium integration suites.
 
 ### What was new in 0.17.0
 

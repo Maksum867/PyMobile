@@ -5,8 +5,26 @@ the project uses [semantic versioning](https://semver.org/).
 
 ## [0.17.1] — 2026-12-25
 
+### Added
+
+- **`Bridge.next_event` is declared on the base class** as
+  `Callable[[int], tuple[str, str, str] | None]`. A bridge backed by a real
+  platform queue (Android, iOS) defines it; a desktop bridge leaves it out, and
+  `App.run` enters the UI event loop only when the attribute exists. Declaring
+  it once is what let the `# type: ignore[attr-defined]` comments go.
+- **`[browser]` and `[qr]` extras:** `pip install -e ".[dev,browser]"` plus
+  `python -m playwright install chromium` runs the Chromium integration suites,
+  and `[qr]` pulls `segno` for the QR tests. `CONTRIBUTING.md` records both, and
+  notes that `xvfb-run -a python -m pytest -q` runs the Tk suites headlessly.
+- **CI coverage:** the quality workflow runs the tests under `xvfb-run` with
+  `--cov=pymobile --cov-report=term-missing:skip-covered`, adds a
+  `ruff format --check` step, and gains a `browser` job for the Chromium suites.
+
 ### Changed
 
+- `publish.yml` type-checks the sources with the same command as `quality.yml`
+  (`mypy pymobile --exclude "pymobile/tests"`), so a release cannot fail on a
+  file a green pull request had just passed.
 - **The modules that had grown past 1000 lines are split; no behaviour moved.**
   Each keeps its public API, and every import path that worked in 0.17.0 still
   resolves — the packages re-export the names the tests and the rest of the
