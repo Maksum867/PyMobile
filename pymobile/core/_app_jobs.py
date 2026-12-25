@@ -68,7 +68,7 @@ class _AppJobsMixin(_AppSurface):
         Widgets are looked up by id in the current screen, so a callback always
         acts on the widget the user actually touched.
         """
-        next_event = self.bridge.next_event  # type: ignore[attr-defined]
+        next_event = self.bridge.next_event
         _log.info("entering the UI event loop")
         self._loop_thread = threading.get_ident()
         try:

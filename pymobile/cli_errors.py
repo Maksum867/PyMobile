@@ -61,5 +61,5 @@ def _describe_user_error(exc: BaseException, entry: Path) -> PyMobileError:
     # The line the message already names, kept as an attribute so a caller that
     # formats findings of its own (``pymobile check``) does not have to parse
     # the text back out.
-    error.line = int(location.rsplit(":", 1)[-1]) if location else None  # type: ignore[attr-defined]
+    error.line = int(location.rsplit(":", 1)[-1]) if location else None
     return error

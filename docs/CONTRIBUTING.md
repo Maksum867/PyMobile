@@ -108,7 +108,9 @@ to a merged patch.
    python -m pytest -q           # the whole suite, about 90 s
    ```
    Tk previews and PNG snapshots skip themselves when there is no display or no
-   Pillow; a skipped test is not a passed test.
+   Pillow; a skipped test is not a passed test. `xvfb-run -a python -m pytest -q`
+   runs the Tk suites headlessly; the Chromium integration suites need
+   `pip install -e ".[dev,browser]"` and `python -m playwright install chromium`.
 3. **Find where the change goes.** Most tasks touch one of:
    - `pymobile/core/ui/components/` (basic, inputs, selection, indicators), `controls.py`, `layout.py` — a widget and
      the props it serialises;
