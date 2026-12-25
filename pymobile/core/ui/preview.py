@@ -134,7 +134,7 @@ def _glyph_signature(font: Any, ch: str) -> bytes:
     height = max(bbox[3], 1) + 2
     canvas = Image.new("L", (width, height), 0)
     ImageDraw.Draw(canvas).text((1, 1), ch, fill=255, font=font)
-    return canvas.tobytes()
+    return bytes(canvas.tobytes())  # bytes() is a no-op here; it narrows Any for mypy
 
 
 def _has_glyph(font: Any, ch: str) -> bool:
