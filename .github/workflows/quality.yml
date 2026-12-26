@@ -26,7 +26,15 @@ jobs:
       # The Tk preview suites need a display; the virtual framebuffer runs
       # them headlessly instead of skipping them.
       - run: sudo apt-get update && sudo apt-get install -y xvfb
-      - run: xvfb-run -a python -m pytest --cov=pymobile --cov-report=term-missing:skip-covered
+      # Coverage is measured on one interpreter. Running the Tk suites under
+      # the coverage collector aborts the interpreter on 3.10-3.12 (the real
+      # Tk widget tests), so the other versions run the same suite without it.
+      - name: pytest with coverage
+        if: matrix.python == '3.13'
+        run: xvfb-run -a python -m pytest --cov=pymobile --cov-report=term-missing:skip-covered
+      - name: pytest
+        if: matrix.python != '3.13'
+        run: xvfb-run -a python -m pytest
       - run: python -m pymobile.compiler.rebuild_dex --check
       - run: ruff check pymobile
       - run: ruff format --check pymobile
