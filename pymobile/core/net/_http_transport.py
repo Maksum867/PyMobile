@@ -225,7 +225,7 @@ class _RequestPool:
         self._queue: queue.Queue[Callable[[], None] | None] = queue.Queue()
         self._threads: list[threading.Thread] = []
         self._closed = False
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._size = size
         # Threads are started with the first async request, not with the client:
         # every ``HttpClient()`` used to spawn a worker pool on creation, and so
@@ -234,25 +234,24 @@ class _RequestPool:
         self._spawned = False
 
     def _ensure_started(self) -> None:
+        """Start the pool once, while the caller holds ``_lock``."""
         if self._spawned:
             return
-        with self._lock:
-            if self._spawned:
-                return
-            for index in range(self._size):
-                thread = threading.Thread(
-                    target=self._loop, name=f"pymobile-http-worker-{index}", daemon=True
-                )
-                thread.start()
-                self._threads.append(thread)
-            self._spawned = True
+        for index in range(self._size):
+            thread = threading.Thread(
+                target=self._loop, name=f"pymobile-http-worker-{index}", daemon=True
+            )
+            self._threads.append(thread)
+            thread.start()
+        self._spawned = True
 
     def submit(self, task: Callable[[], None]) -> None:
         """Run ``task`` on one of the request threads, starting them on first use."""
-        if self._closed:
-            raise NetworkError("the HTTP client has been closed")
-        self._ensure_started()
-        self._queue.put(task)
+        with self._lock:
+            if self._closed:
+                raise NetworkError("the HTTP client has been closed")
+            self._ensure_started()
+            self._queue.put(task)
 
     def _loop(self) -> None:
         while True:
@@ -272,10 +271,11 @@ class _RequestPool:
             if self._closed:
                 return
             self._closed = True
-        for _ in self._threads:
-            self._queue.put(None)
+            threads = list(self._threads)
+            for _ in threads:
+                self._queue.put(None)
         if wait:
-            for thread in self._threads:
+            for thread in threads:
                 thread.join(timeout=5)
 
     def __len__(self) -> int:
