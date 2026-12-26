@@ -201,21 +201,39 @@ class TestFrameworkAssets:
     def test_desktop_tooling_is_not_shipped(self, tmp_path: Path) -> None:
         names = set(_backend(tmp_path)._framework_assets())
         prefix = "assets/app/pymobile/"
+        # An entry is a file or a directory; both must stay out of the APK.
         for unwanted in (
             "cli.py",
             "__main__.py",
             "core/watcher.py",
             "core/ui/gui.py",
-            "core/ui/web.py",
+            "core/ui/_gui_build.py",
+            "core/ui/_gui_helpers.py",
+            "core/ui/_gui_paint.py",
+            "core/ui/_gui_surface.py",
+            "core/ui/web",
             "core/ui/preview.py",
         ):
-            assert prefix + unwanted not in names, unwanted
-        assert not any(n.startswith(prefix + "compiler/") for n in names)
-        assert not any(n.startswith(prefix + "resources/") for n in names)
+            full = prefix + unwanted
+            shipped = [n for n in names if n == full or n.startswith(full + "/")]
+            assert not shipped, (unwanted, shipped)
+        for directory in ("compiler", "resources"):
+            assert not any(n.startswith(prefix + directory + "/") for n in names), directory
 
     def test_runtime_is_still_shipped(self, tmp_path: Path) -> None:
         names = set(_backend(tmp_path)._framework_assets())
-        for needed in ("__init__.py", "log.py", "core/app.py", "core/bridge/android.py"):
+        for needed in (
+            "__init__.py",
+            "log.py",
+            "core/app.py",
+            "core/bridge/android.py",
+            "core/_locale_data.py",
+            "core/formatting.py",
+            "core/net/_http_security.py",
+            "core/net/_http_transport.py",
+            "core/ui/components/basic.py",
+            "core/ui/patterns/_base.py",
+        ):
             assert f"assets/app/pymobile/{needed}" in names, needed
 
 

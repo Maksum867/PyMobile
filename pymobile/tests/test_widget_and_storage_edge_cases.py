@@ -128,13 +128,17 @@ class TestNoneTextProps:
         assert text_value(0) == "0"
         assert text_value("x") == "x"
 
-    @pytest.mark.parametrize("renderer", ["web.py", "gui.py", "mockup.py", "preview.py"])
+    @pytest.mark.parametrize("renderer", ["web", "gui.py", "mockup.py", "preview.py"])
     def test_every_renderer_uses_the_helper(self, renderer: str) -> None:
         """No renderer may go back to str(props.get(…)) — that printed "None"."""
         root = Path(__file__).resolve().parents[1]
-        paths = [root / "core/ui" / renderer]
-        if renderer == "mockup.py":
-            paths.extend(sorted((root / "core/ui").glob("_mockup_*.py")))
+        target = root / "core/ui" / renderer
+        if target.is_dir():
+            paths = sorted(target.glob("*.py"))
+        else:
+            paths = [target]
+            if renderer == "mockup.py":
+                paths.extend(sorted((root / "core/ui").glob("_mockup_*.py")))
         source = "\n".join(path.read_text(encoding="utf-8") for path in paths)
         assert "str(props.get(" not in source
         assert "text_value(props.get(" in source

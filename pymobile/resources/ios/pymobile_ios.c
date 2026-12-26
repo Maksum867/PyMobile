@@ -303,11 +303,34 @@ static PyObject *py_emit_json(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+/* `_pymobile_ios.push_event(widget_id, kind, value)` queues one event from the
+ * Python side. The framework uses it for `__wake__` — a background thread has
+ * to reach the event loop, and the queue is the only channel into it. */
+static PyObject *py_push_event(PyObject *self, PyObject *args) {
+    const char *widget_id = "";
+    const char *kind = "";
+    const char *value = "";
+    int rc;
+
+    (void)self;
+    if (!PyArg_ParseTuple(args, "|sss", &widget_id, &kind, &value)) {
+        return NULL;
+    }
+    rc = pymobile_ios_push_event(widget_id, kind, value);
+    if (rc < 0) {
+        PyErr_SetString(PyExc_MemoryError, "could not queue the event");
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef ios_methods[] = {
     {"next_event", py_next_event, METH_VARARGS,
      "Block up to timeout_ms (-1 forever) for the next UI event."},
     {"emit_json", py_emit_json, METH_VARARGS,
      "Hand one rendered widget tree to the SwiftUI renderer."},
+    {"push_event", py_push_event, METH_VARARGS,
+     "Queue one UI event from Python, for example `__wake__`."},
     {NULL, NULL, 0, NULL},
 };
 

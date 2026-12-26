@@ -94,7 +94,11 @@ _DESKTOP_ONLY_FRAMEWORK = (
     "__main__.py",
     "core/watcher.py",
     "core/ui/gui.py",
-    "core/ui/web.py",
+    "core/ui/_gui_build.py",
+    "core/ui/_gui_helpers.py",
+    "core/ui/_gui_paint.py",
+    "core/ui/_gui_surface.py",
+    "core/ui/web/",
     "core/ui/preview.py",
     "core/ui/extras_preview.py",
 )

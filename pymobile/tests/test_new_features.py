@@ -53,60 +53,60 @@ def http_server():
 
 
 def test_async_get_returns_future(http_server):
-    client = HttpClient(base_url=http_server, retries=0, backoff=0)
-    future = client.get_async("/")
-    assert isinstance(future, HttpFuture)
-    response = future.get(timeout=5)
-    assert response.ok
-    assert response.json() == {"async": True}
+    with HttpClient(base_url=http_server, retries=0, backoff=0) as client:
+        future = client.get_async("/")
+        assert isinstance(future, HttpFuture)
+        response = future.get(timeout=5)
+        assert response.ok
+        assert response.json() == {"async": True}
 
 
 def test_async_blocks_ui_thread(http_server):
     """The sync verb returns immediately; the async verb runs off-thread."""
-    client = HttpClient(base_url=http_server, retries=0, backoff=0)
-    future = client.get_async("/")
-    assert not future.done  # may still be in flight
-    assert future.get(timeout=5).status == 200
+    with HttpClient(base_url=http_server, retries=0, backoff=0) as client:
+        future = client.get_async("/")
+        assert not future.done  # may still be in flight
+        assert future.get(timeout=5).status == 200
 
 
 def test_async_callback(http_server):
-    client = HttpClient(base_url=http_server, retries=0, backoff=0)
-    done = []
-    future = client.get_async("/")
-    future.then(lambda resp: done.append(resp.status))
-    assert future.get(timeout=5).status == 200
-    # give the callback thread a moment to fire
-    for _ in range(100):
-        if done:
-            break
-        time.sleep(0.01)
-    assert done == [200]
+    with HttpClient(base_url=http_server, retries=0, backoff=0) as client:
+        done = []
+        future = client.get_async("/")
+        future.then(lambda resp: done.append(resp.status))
+        assert future.get(timeout=5).status == 200
+        # give the callback thread a moment to fire
+        for _ in range(100):
+            if done:
+                break
+            time.sleep(0.01)
+        assert done == [200]
 
 
 def test_async_cancel_suppresses_callback(http_server):
-    client = HttpClient(base_url=http_server, retries=0, backoff=0)
-    done = []
-    future = client.get_async("/")
-    future.cancel()
-    future.then(lambda resp: done.append(resp.status))
-    assert future.cancelled
-    future.get(timeout=5)  # the request still completes
-    time.sleep(0.05)
-    assert done == []
+    with HttpClient(base_url=http_server, retries=0, backoff=0) as client:
+        done = []
+        future = client.get_async("/")
+        future.cancel()
+        future.then(lambda resp: done.append(resp.status))
+        assert future.cancelled
+        future.get(timeout=5)  # the request still completes
+        time.sleep(0.05)
+        assert done == []
 
 
 def test_async_all_verbs(http_server):
-    client = HttpClient(base_url=http_server, retries=0, backoff=0)
-    assert client.post_async("/").get(timeout=5).status == 201
-    assert client.put_async("/").get(timeout=5).status == 200
-    assert client.delete_async("/").get(timeout=5).status == 200
+    with HttpClient(base_url=http_server, retries=0, backoff=0) as client:
+        assert client.post_async("/").get(timeout=5).status == 201
+        assert client.put_async("/").get(timeout=5).status == 200
+        assert client.delete_async("/").get(timeout=5).status == 200
 
 
 def test_async_bad_url_fails_via_get():
-    client = HttpClient()
-    future = client.get_async("http://127.0.0.1:1/none")
-    with pytest.raises(NetworkError):
-        future.get(timeout=5)
+    with HttpClient() as client:
+        future = client.get_async("http://127.0.0.1:1/none")
+        with pytest.raises(NetworkError):
+            future.get(timeout=5)
 
 
 # --------------------------------------------------------------------------

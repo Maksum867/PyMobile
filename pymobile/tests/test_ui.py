@@ -790,10 +790,16 @@ class TestOneFramePerInteraction:
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[1]
-        for name in ("core/ui/gui.py", "core/ui/web.py"):
-            source = (root / name).read_text(encoding="utf-8")
-            assert "app.handle_ui_event(" in source, name
-            assert "_handle_ui_event(" not in source, name
+        sources = [
+            (root / "core/ui/gui.py").read_text(encoding="utf-8"),
+            "\n".join(
+                path.read_text(encoding="utf-8")
+                for path in sorted((root / "core/ui/web").glob("*.py"))
+            ),
+        ]
+        for source in sources:
+            assert "app.handle_ui_event(" in source
+            assert "_handle_ui_event(" not in source
 
 
 class TestScreensAsTabs:

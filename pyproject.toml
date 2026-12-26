@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pymobile-framework"
-version = "0.17.0"
+version = "0.17.1"
 description = "A small, fast and extensible Python framework for building Android applications."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -44,6 +44,7 @@ dependencies = [
 [project.optional-dependencies]
 icons = ["Pillow>=10.0"]
 qr = ["segno>=1.6"]
+browser = ["playwright>=1.40"]
 android = ["pyjnius>=1.6"]
 dev = [
     "pytest>=7.4",
@@ -53,6 +54,7 @@ dev = [
     "build>=1.2",
     "twine>=5.0",
     "Pillow>=10.0",
+    "segno>=1.6",
 ]
 
 [project.urls]
@@ -120,6 +122,7 @@ ignore = [
 "pymobile/compiler/scaffold.py" = ["RUF001"]
 # Month names, currency symbols and separators of real locales.
 "pymobile/core/formatting.py" = ["RUF001", "RUF002"]
+"pymobile/core/_locale_data.py" = ["RUF001", "RUF002"]
 "pymobile/tests/test_typed_find_and_locale_formatting.py" = ["B018", "RUF001"]
 # Embedded browser JavaScript/HTML and typographic symbols of the preview renderers.
 "pymobile/core/ui/extras_preview.py" = ["E501", "RUF001"]

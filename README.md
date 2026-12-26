@@ -20,7 +20,7 @@ Write a declarative UI, run one command, install the APK on your phone.
 
 > ### ⚠️ Alpha software — known bugs, actively being fixed
 >
-> PyMobile is at **0.16.x** and is still in alpha. It builds and signs real,
+> PyMobile is at **0.17.x** and is still in alpha. It builds and signs real,
 > installable APKs today, but the API can change between minor releases and
 > there are known bugs. I am actively working on them: fixes ship in
 > every release — see the
@@ -30,7 +30,7 @@ Write a declarative UI, run one command, install the APK on your phone.
 > open.
 >
 > Good fit for personal apps, internal tools, prototypes and learning. If you
-> depend on it, pin an exact version (`pymobile-framework==0.17.0`) and read the
+> depend on it, pin an exact version (`pymobile-framework==0.17.1`) and read the
 > changelog before upgrading. What may change, and how much notice you get, is
 > written down in the
 > [versioning and deprecation policy](#versioning-and-deprecation-policy). Bug
@@ -147,7 +147,28 @@ the JDK for you.
 
 Verified on a physical device running Android 14.
 
-### What is new in 0.17.0
+### What is new in 0.17.1
+
+- **No behaviour change — the modules that had grown past 1000 lines are split.**
+  `core/app.py` (2180 lines), `core/ui/components.py` (2121), `core/ui/web.py`
+  (1910), `core/ui/patterns.py` (1835), `core/ui/gui.py` (1710),
+  `core/net/http.py` (1631) and `core/formatting.py` (1512) each keep their
+  public API and move the rest into sibling modules: `App` and `GuiPreview` are
+  assembled from mixins, the widget and browser-preview renderers become
+  packages. Every import path that worked in 0.17.0 still works, and the APK
+  still ships the same runtime files — the desktop-only Tk modules stay out.
+- **`mypy` 2.5.0 is clean.** Four `no-any-return` errors appeared in
+  `components.py` after the 0.17.0 release, when the type checker narrowed a
+  returned `Any` more strictly; `_alias` is now generic and the two affected
+  conversions are explicit.
+- **`Bridge.next_event` is part of the base class**, so a custom bridge no
+  longer needs a `type: ignore` to reach it, and `App.run` still enters the UI
+  event loop only when the attribute exists.
+- **The test suites are runnable headlessly:** `xvfb-run -a python -m pytest -q`
+  for the Tk previews, and `pip install -e ".[dev,browser]"` followed by
+  `python -m playwright install chromium` for the Chromium integration suites.
+
+### What was new in 0.17.0
 
 - **The experimental iOS backend now runs the app:** every widget type the tree
   carries has a SwiftUI branch (was 13 of 46), the whole `Style` vocabulary is
@@ -165,13 +186,6 @@ Verified on a physical device running Android 14.
   the Quality workflow excluded them; both run the same command now.
   `CFBundleVersion` (the project's `version_code`) is documented as Apple's
   build number and the generator warns while it is still the scaffold default.
-
-### What was new in 0.16.1
-
-- **Lifecycle, state & navigation hardening:** automatic first-frame and multi-screen stack state restoration (with screen-class checking), silent `restore_state()` without spurious callbacks across 25 interactive widgets (preserving cleared prefilled fields and `True -> False` toggles), `app.orientation` / `app:orientation`, pre-API-28 `save_state`, idempotent `stop`/`destroy`/`resume`, background system-event filtering, `Navigator` rollback/re-entrancy guards, and `ViewOverlays.dispose()` teardown on Android (`MainActivity.onStart`/`onStop`/`onSaveInstanceState`/`onDestroy`).
-- **Memory-leak & stale-handler fixes:** immediate `Scheduler` handle cleanup, mid-dispatch `EventBus` cancellation, weakref `Value`/`Computed` widget bindings, `Computed._sources` reset + `dispose()`, `RateLimited.cancel()` unsubscribe, `Countdown` auto-stop on unmount, expired RPC cleanup in `AndroidBridge`, and full listener release in `App.stop()`.
-- **New mobile APIs:** `BackgroundTasks` (`app.background_tasks`, Android `JobScheduler` via `PyMobileBackgroundJobService`), `AppSettings` (`app.app_settings`, opening OS settings screens and checking `notifications_enabled()`), file sharing (`app.share_file()`, `app.share_files()` via pure-framework `PyMobileFileProvider`), SAF document export/folder pick (`app.save_file()`, `app.pick_directory()`), `SensorType.PROXIMITY`, and Android 12–14 `Permission` entries.
-- **Real Android Java service implementations:** replaced stubs in `CameraService` (`startActivityForResult` + `PyMobileFileProvider`), `BleService` (`BluetoothLeScanner` + `BluetoothGatt`), `NfcService` (`NfcAdapter.enableReaderMode` read/write), and `DeviceExtrasService` (`ContactsContract`, `CalendarContract`, continuous `SensorEventListener`, `registerDefaultNetworkCallback`, `PowerManager.isPowerSaveMode`); hardened `LocationService`, `PyMobileForegroundService`, `BiometricService`, main-`Looper` clipboard calls, and API-gated permission checks. Rebuilt bundled `classes.dex` (compiled and verified with Android SDK 36 / `aapt2` / `dexdump`; on-device hardware testing pending).
 
 ---
 
@@ -3701,7 +3715,7 @@ close the window.
 from pymobile import get_diagnostics
 
 info = get_diagnostics()
-# {"framework_version": "0.17.0", "platform": "android",
+# {"framework_version": "0.17.1", "platform": "android",
 #  "python": "3.14.0", "log_level": "debug", "handlers": [...]}
 ```
 

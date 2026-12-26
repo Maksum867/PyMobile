@@ -138,7 +138,7 @@ def test_stack_layers_and_preserves_tap():
     assert html.startswith('<div class="stack"')
     assert 'role="button"' in html
     assert "base" in html and "overlay" in html
-    source = Path(pymobile.__file__).parent / "core/ui/web.py"
+    source = Path(pymobile.__file__).parent / "core/ui/web/preview.py"
     assert ".stack > * {{ grid-area: 1 / 1;" in source.read_text(encoding="utf-8")
 
 

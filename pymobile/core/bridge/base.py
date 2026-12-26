@@ -10,6 +10,7 @@ later on.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -160,6 +161,11 @@ class Bridge(ABC):
     #: desktop and browser previews print ``<BarChart>``. Previews leave this
     #: ``False`` — they can draw whatever they are handed.
     native_widgets: bool = False
+
+    #: Bridges backed by a real platform event queue (Android, iOS) define
+    #: ``next_event``; desktop bridges leave it out, and :meth:`App.run`
+    #: enters the UI event loop only when the attribute exists.
+    next_event: Callable[[int], tuple[str, str, str] | None]
 
     # -- lifecycle ---------------------------------------------------------
     @abstractmethod

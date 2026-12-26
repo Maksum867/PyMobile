@@ -16,6 +16,23 @@ from pymobile import JobManager
 
 
 class TestWorkerPool:
+    def test_the_pool_is_created_on_the_first_job(self) -> None:
+        before = set(threading.enumerate())
+        manager = JobManager(max_workers=2)
+        workers: set[threading.Thread] = set()
+        try:
+            # Constructing an App or a standalone manager must not start a
+            # pool when the caller never enqueues a one-shot job.
+            assert manager.workers == 0
+            assert not set(threading.enumerate()) - before
+            manager.enqueue(lambda: None).wait(timeout=5)
+            assert manager.workers == 2
+            workers = set(manager._pool._threads)
+            assert len(workers) == 2
+        finally:
+            manager.shutdown(wait=True)
+        assert all(not thread.is_alive() for thread in workers)
+
     def test_many_jobs_do_not_create_a_thread_each(self) -> None:
         manager = JobManager(max_workers=4)
         started = threading.active_count()

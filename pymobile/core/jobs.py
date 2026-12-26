@@ -69,23 +69,34 @@ class _WorkerPool:
 
     def __init__(self, size: int) -> None:
         self._queue: queue.Queue[tuple[Callable[[], None], threading.Event] | None] = queue.Queue()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._threads: list[threading.Thread] = []
         self._size = size
         self._closed = False
-        for index in range(size):
+        # An App (and many small standalone managers) may never enqueue a
+        # one-shot job. Starting workers in __init__ made every such object
+        # leak a fixed pool for the rest of the process.
+        self._spawned = False
+
+    def _ensure_started(self) -> None:
+        """Start the pool once, while the caller holds ``_lock``."""
+        if self._spawned:
+            return
+        for index in range(self._size):
             thread = threading.Thread(
                 target=self._loop, name=f"pymobile-worker-{index}", daemon=True
             )
-            thread.start()
             self._threads.append(thread)
+            thread.start()
+        self._spawned = True
 
     def submit(self, task: Callable[[], None]) -> None:
         """Queue ``task`` for a worker thread, refusing work after shutdown."""
         with self._lock:
             if self._closed:
                 raise RuntimeError("the worker pool has been shut down")
-        self._queue.put((task, threading.Event()))
+            self._ensure_started()
+            self._queue.put((task, threading.Event()))
 
     def _loop(self) -> None:
         while True:
@@ -107,10 +118,11 @@ class _WorkerPool:
             if self._closed:
                 return
             self._closed = True
-        for _ in self._threads:
-            self._queue.put(None)
+            threads = list(self._threads)
+            for _ in threads:
+                self._queue.put(None)
         if wait:
-            for thread in self._threads:
+            for thread in threads:
                 thread.join(timeout=5)
 
     def __len__(self) -> int:
@@ -541,5 +553,5 @@ class JobManager:
 
     @property
     def workers(self) -> int:
-        """How many worker threads exist (a fixed number, not per job)."""
+        """How many worker threads have started (zero before the first job)."""
         return len(self._pool)
