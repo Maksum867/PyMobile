@@ -68,6 +68,12 @@ class IosNativeModule:
         """Hand one rendered tree to the SwiftUI renderer."""
         self._module.emit_json(payload)
 
+    def push_event(self, widget_id: str, kind: str, value: str) -> None:
+        """Queue one event from Python; the only channel into the event loop."""
+        push = getattr(self._module, "push_event", None)
+        if push is not None:
+            push(str(widget_id), str(kind), str(value))
+
 
 class IosBridge(Bridge):
     """Experimental bridge targeting CPython iOS + SwiftUI renderer."""
@@ -129,6 +135,31 @@ class IosBridge(Bridge):
     def push_event(self, widget_id: str, kind: str, value: str = "") -> None:
         """Queue an event as if SwiftUI had sent it (tests, deep links)."""
         self._events.append((str(widget_id), str(kind), str(value)))
+
+    def wake(self) -> None:
+        """Make the blocked event loop return a ``__wake__`` event.
+
+        Called from background threads by :meth:`App.dispatch` so that the
+        dispatched callbacks run on the event-loop thread. Without it the calls
+        queued by ``App._call_on_ui`` would sit there until the next touch, and
+        state updates produced by jobs and timers would never be drawn.
+        """
+        if self._native is not None:
+            self._native.push_event("", "__wake__", "")
+            return
+        # Injected transport (tests, desktop preview): queue it locally, which
+        # the loop's ``next_event`` drains before anything else.
+        self._events.append(("", "__wake__", ""))
+
+    def finish_app(self) -> bool:
+        """Ask iOS to tear the running app down (root back gesture).
+
+        Returns True when the platform acknowledged the request. SwiftUI has no
+        back button of its own, so on device the request goes through the Swift
+        runtime, which stops the interpreter; a bridge without a transport
+        returns False and the app stops itself instead.
+        """
+        return bool(self._invoke("PythonRuntime", "stop", default=False))
 
     def next_event(self, timeout_ms: int = -1) -> tuple[str, str, str] | None:
         """The next UI event: queued, native, injected — in that order.
